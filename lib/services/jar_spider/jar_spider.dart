@@ -2861,6 +2861,8 @@ class JarSpiderService {
   /// 按原 payload 运行（普通源不受影响）。
   Future<File?> _payloadShim(
     String payloadPath, {
+    required String java,
+    required String jvmDir,
     bool excludeAowuCrypto = false,
   }) async {
     try {
@@ -2885,7 +2887,7 @@ class JarSpiderService {
       // 合成规则变更（保留真实 AwInit / 排除嗷呜 MyCrypto）后必须换文件名，
       // 否则旧缓存会被复用。
       final out = File(
-        '${payload.path}.shim${excludeAowuCrypto ? '3' : '2'}.jar',
+        '${payload.path}.shim${excludeAowuCrypto ? '5' : '4'}.jar',
       );
       if (out.existsSync() &&
           out.lastModifiedSync().isAfter(payload.lastModifiedSync()) &&
@@ -2898,9 +2900,27 @@ class JarSpiderService {
         excludeAowuCrypto: excludeAowuCrypto,
       );
       if (bytes == null || bytes.isEmpty) return null;
-      final tmp = File('${out.path}.tmp');
-      tmp.writeAsBytesSync(bytes, flush: true);
-      tmp.renameSync(out.path);
+      final staging = payload.parent.createTempSync('shim-');
+      try {
+        final input = File(p.join(staging.path, 'input.jar'));
+        final fixed = File(p.join(staging.path, 'fixed.jar'));
+        input.writeAsBytesSync(bytes);
+        final host = p.join(jvmDir, 'shims', 'spider-host.jar');
+        final result = await _runProcess(java, [
+          '-cp',
+          '$host;${_d2jJars(jvmDir)}',
+          'DexArrayCopyRepair',
+          input.path,
+          fixed.path,
+        ], timeout: const Duration(seconds: 30));
+        if (result.exitCode != 0) {
+          AppLog.w('jar', '载荷数组初始化修复失败: ${shorten(result.stderr, 300)}');
+          return null;
+        }
+        fixed.renameSync(out.path);
+      } finally {
+        staging.deleteSync(recursive: true);
+      }
       return out;
     } catch (_) {
       return null;
@@ -3667,7 +3687,12 @@ class JarSpiderService {
       for (var index = 0; index < payloads.length; index++) {
         final payload = payloads[index];
         final shim = native.ready
-            ? await _payloadShim(payload, excludeAowuCrypto: aowu)
+            ? await _payloadShim(
+                payload,
+                java: java,
+                jvmDir: jvmDir,
+                excludeAowuCrypto: aowu,
+              )
             : null;
         final aowuShim = aowu ? await _aowuPayloadShim(payload) : null;
         final classes = shim?.path ?? aowuShim?.path ?? payload;
@@ -3784,7 +3809,12 @@ class JarSpiderService {
       if (available.isNotEmpty) {
         final first = available.first;
         final shim = native.ready
-            ? await _payloadShim(first, excludeAowuCrypto: aowu)
+            ? await _payloadShim(
+                first,
+                java: java,
+                jvmDir: jvmDir,
+                excludeAowuCrypto: aowu,
+              )
             : null;
         final aowuShim = aowu ? await _aowuPayloadShim(first) : null;
         final classes = shim?.path ?? aowuShim?.path ?? first;
