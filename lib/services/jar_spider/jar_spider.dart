@@ -444,6 +444,40 @@ class JarSpiderService {
   // ---------------------------------------------------------------------------
   // 调用接口（与 JS / PY 蜘蛛同构）
   // ---------------------------------------------------------------------------
+  final _alistLogins = <String, Future<bool>>{};
+
+  bool supportsAListLogin(SourceBean site) =>
+      Platform.isWindows &&
+      site.isJarSpider &&
+      _className(site) == 'com.github.catvod.spider.AListSh';
+
+  Future<bool> prepareAListLogin(
+    SourceBean site,
+    Future<Map<String, String>?> Function(String origin) prompt,
+  ) async {
+    final ext = jsonDecode(site.ext) as List<dynamic>;
+    final server = ext
+        .whereType<Map<String, dynamic>>()
+        .map((entry) => entry['server'])
+        .whereType<String>()
+        .first;
+    final origin = Uri.parse(server).origin;
+    final pending = _alistLogins[origin];
+    if (pending != null) return pending;
+    final login = _invoke(
+      site,
+      'alistLogin',
+      const [],
+      alistPrompt: prompt,
+    ).then((value) => value == 'ready');
+    _alistLogins[origin] = login;
+    try {
+      return await login;
+    } finally {
+      _alistLogins.remove(origin);
+    }
+  }
+
   Future<CmsResult> home(SourceBean site) async {
     final text = await _invokeWithAowuFallback(site, 'homeContent', const []);
     _throwIfError(text);
@@ -3450,6 +3484,7 @@ class JarSpiderService {
     void Function(JarServeHost host, String key)? serveHostListener,
     String? servePoolSuffix,
     bool forceAowu = false,
+    Future<Map<String, String>?> Function(String)? alistPrompt,
   }) async {
     _checkSearchRound();
     if (!await runtime.installed()) {
@@ -3498,7 +3533,24 @@ class JarSpiderService {
     final spiderDir = p.join((await _cacheDir()).path, 'spider');
 
     if (!hasSo) {
-      final classpath = await _baseShims(jvmDir);
+      final alist = supportsAListLogin(site);
+      final classpath = [
+        ...await _baseShims(jvmDir),
+        if (alist) ...[
+          p.join(jvmDir, 'd2j', 'asm-9.5.jar'),
+          ...(await ArmBridgeRuntime.instance.jarPaths()).where(
+            (file) => p.basename(file).startsWith('jna-'),
+          ),
+        ],
+      ];
+      final alistProps = <String>[];
+      if (alist) {
+        final support = await getApplicationSupportDirectory();
+        final credentials = p.join(support.path, 'spider-credentials');
+        alistProps.add('-Dmisatv.spider.credentialsDir=$credentials');
+      }
+      // Interactive login uses one process so a host retry cannot reopen it.
+      final interactiveLogin = method == 'alistLogin';
       // 播放（hold）也必须常驻：普通 jar 的 `playerContent` 同样会回
       // `http://127.0.0.1:9978/proxy?do=bili&…` 这类**宿主代理**地址
       // （哔哩合集 / csp_Bili 就是这样），一次性进程打完结果即退出，地址随即
@@ -3517,7 +3569,7 @@ class JarSpiderService {
             heap: '256m',
             timeout: Duration(seconds: site.timeout + 120),
             jvmDir: jvmDir,
-            extraProps: await _proxyProps(jar),
+            extraProps: [...alistProps, ...await _proxyProps(jar)],
           );
         } on SourceException catch (e) {
           await _releasePlayHost();
@@ -3528,7 +3580,7 @@ class JarSpiderService {
                 'method=$method: ${shorten(e.message, 160)}',
           );
         }
-      } else {
+      } else if (!interactiveLogin) {
         try {
           return await _runServe(
             key: servePoolSuffix == null ? key : '$key$servePoolSuffix',
@@ -3542,6 +3594,7 @@ class JarSpiderService {
             heap: '256m',
             timeout: Duration(seconds: site.timeout + 30),
             proxy: false,
+            extraProps: alistProps,
             serveHostListener: serveHostListener,
           );
         } on ServeHostException {
@@ -3557,8 +3610,12 @@ class JarSpiderService {
         ext: ext,
         args: args,
         heap: '256m',
-        timeout: Duration(seconds: site.timeout + 30),
+        timeout: interactiveLogin
+            ? const Duration(minutes: 3)
+            : Duration(seconds: site.timeout + 30),
         jvmDir: jvmDir,
+        extraProps: alistProps,
+        alistPrompt: alistPrompt,
       );
     }
 
@@ -4506,6 +4563,7 @@ class JarSpiderService {
     required Duration timeout,
     required String jvmDir,
     List<String> extraProps = const [],
+    Future<Map<String, String>?> Function(String)? alistPrompt,
   }) async {
     _checkSearchRound();
     await _acquireOneShotSlot();
@@ -4523,6 +4581,7 @@ class JarSpiderService {
         timeout: _effectiveTimeout(timeout),
         jvmDir: jvmDir,
         extraProps: extraProps,
+        alistPrompt: alistPrompt,
       );
     } finally {
       _releaseOneShotSlot();
@@ -4541,6 +4600,7 @@ class JarSpiderService {
     required Duration timeout,
     required String jvmDir,
     List<String> extraProps = const [],
+    Future<Map<String, String>?> Function(String)? alistPrompt,
   }) async {
     final argv = <String>[
       '-noverify',
@@ -4570,7 +4630,10 @@ class JarSpiderService {
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
       classpath.join(';'),
-      'SpiderRunner',
+      if (className == 'com.github.catvod.spider.AListSh' && Platform.isWindows)
+        'SpiderHost'
+      else
+        'SpiderRunner',
       jar,
       className,
       method,
@@ -4579,7 +4642,12 @@ class JarSpiderService {
     ];
     argv.insert(0, await _jvmErrorFile());
     try {
-      final result = await _runProcess(java, argv, timeout: timeout);
+      final result = await _runProcess(
+        java,
+        argv,
+        timeout: timeout,
+        alistPrompt: alistPrompt,
+      );
       final stdoutText = result.stdout.trim();
       if (result.timedOut) {
         AppLog.e('jar', '一次性进程超时 class=$className method=$method');
@@ -4644,9 +4712,21 @@ class JarSpiderService {
     String exe,
     List<String> args, {
     required Duration timeout,
+    Future<Map<String, String>?> Function(String)? alistPrompt,
   }) async {
     final proc = await Process.start(exe, args);
-    final outFuture = proc.stdout.transform(utf8.decoder).join();
+    final stdout = proc.stdout.transform(utf8.decoder);
+    const promptPrefix = '[AListLogin] ';
+    final outFuture = alistPrompt == null
+        ? stdout.join()
+        : stdout.transform(const LineSplitter()).asyncMap((line) async {
+            if (!line.startsWith(promptPrefix)) return '$line\n';
+            final credentials = await alistPrompt(
+              line.substring(promptPrefix.length),
+            );
+            proc.stdin.writeln(jsonEncode(credentials));
+            return '';
+          }).join();
     final errFuture = proc.stderr.transform(utf8.decoder).join();
     // d2j / dex 修复 / 一次性 SpiderRunner 都属于内部运行时：应用崩溃时
     // 跟着 Job Object 一起结束，避免残留 java.exe 锁住缓存目录。

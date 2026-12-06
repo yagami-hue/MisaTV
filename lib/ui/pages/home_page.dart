@@ -247,6 +247,23 @@ class _HomePageState extends State<HomePage> {
     });
     _startSlowHint();
     try {
+      final jar = app.sourceService.jar;
+      if (jar.supportsAListLogin(site)) {
+        final ready = await jar.prepareAListLogin(site, (origin) async {
+          if (!mounted || seq != _loadSeq) return null;
+          return _showAListLogin(origin);
+        });
+        if (!mounted || seq != _loadSeq) return;
+        if (!ready) {
+          _stopSlowHint();
+          setState(() {
+            _loading = false;
+            _slowLoading = false;
+            _error = '已取消AList登录';
+          });
+          return;
+        }
+      }
       final result = await app.sourceService
           .home(site)
           .timeout(_loadTimeout(site));
@@ -284,9 +301,67 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _loading = false;
         _slowLoading = false;
-        _error = classifySpiderFailure(e).message;
+        _error =
+            app.sourceService.jar.supportsAListLogin(site) &&
+                e is SourceException
+            ? e.message
+            : classifySpiderFailure(e).message;
       });
     }
+  }
+
+  Future<Map<String, String>?> _showAListLogin(String origin) {
+    var username = '';
+    var password = '';
+    return showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) {
+        void submit() =>
+            Navigator.of(context)
+                .pop({'username': username, 'password': password});
+
+        return AlertDialog(
+          scrollable: true,
+          title: const Text('登录 AList'),
+          content: SizedBox(
+            width: 320,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  origin,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(labelText: '用户名'),
+                  textInputAction: TextInputAction.next,
+                  onChanged: (value) => username = value,
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  decoration: const InputDecoration(labelText: '密码'),
+                  obscureText: true,
+                  onChanged: (value) => password = value,
+                  onSubmitted: (_) => submit(),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(onPressed: submit, child: const Text('登录')),
+          ],
+        );
+      },
+    );
   }
 
   /// 加载分类页。[append] 为 true 时按瀑布模式追加下一页，否则按指定页码整页替换。

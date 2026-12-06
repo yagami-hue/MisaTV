@@ -123,8 +123,10 @@ public class SpiderHost {
       String[] jars = args[0].split(";");
       Env env = setupEnv(jars);
       bindHostProxyLoader(env.cl);
-      String result = dispatch(env, args[1], args[2],
-          args.length > 3 ? Arrays.copyOfRange(args, 3, args.length) : new String[0], null);
+      String[] invocation = args.length > 3 ? Arrays.copyOfRange(args, 3, args.length) : new String[0];
+      String result = "alistLogin".equals(args[2])
+          ? AListLoginBridge.setup(newSpider(env, args[1], invocation), realOut)
+          : dispatch(env, args[1], args[2], invocation, null);
       realOut.println(result == null ? "" : result);
       realOut.flush();
       if (hold) {
@@ -528,7 +530,8 @@ public class SpiderHost {
       urls.add(patchedDir.toURI().toURL());
     }
     for (String j : jars) urls.add(new File(j).toURI().toURL());
-    URLClassLoader cl = new URLClassLoader(urls.toArray(new URL[0]), SpiderHost.class.getClassLoader());
+    URLClassLoader cl = AListLoginBridge.loader(
+        urls.toArray(new URL[0]), SpiderHost.class.getClassLoader());
     // 反射/ServiceLoader/蜘蛛后台线程都需要看到私有 jar，而非仅 stubs/libs。
     Thread.currentThread().setContextClassLoader(cl);
     if (nativeJar != null && patchedDir != null) {
@@ -1080,6 +1083,10 @@ public class SpiderHost {
 
   /** 方法分发（一次性/常驻共用）。rest[0]=ext(init 已消费)，real args 从 rest[1:] 取值。 */
   private static String dispatchMethod(Object sp, String method, String[] rest) throws Exception {
+    return AListLoginBridge.invoke(sp, () -> callSpiderMethod(sp, method, rest));
+  }
+
+  private static String callSpiderMethod(Object sp, String method, String[] rest) throws Exception {
     String[] r = rest.length > 0 ? Arrays.copyOfRange(rest, 1, rest.length) : new String[0];
     if ("homeContent".equals(method)) {
       return (String) sp.getClass().getMethod("homeContent", boolean.class).invoke(sp, true);

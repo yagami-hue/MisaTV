@@ -17,6 +17,13 @@ class JarSpiderService {
 
   String globalJar = '';
 
+  bool supportsAListLogin(SourceBean site) => false;
+
+  Future<bool> prepareAListLogin(
+    SourceBean site,
+    Future<Map<String, String>?> Function(String origin) prompt,
+  ) async => false;
+
   Future<CmsResult> home(SourceBean site) async => const CmsResult();
 
   Future<CmsResult> category(
