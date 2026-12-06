@@ -56,8 +56,9 @@ void main() {
         home: Scaffold(
           body: Center(
             child: ImmersiveCard(
-              title: '',
+              title: '突如其来 一瞬间 突缘其来',
               badge: '分类',
+              showText: false,
               width: 160,
               onTap: () => taps++,
             ),
@@ -66,6 +67,10 @@ void main() {
       ),
     );
 
+    final title = tester.widget<Text>(find.text('突如其来 一瞬间 突缘其来'));
+    expect(title.maxLines, 1);
+    expect(title.overflow, TextOverflow.ellipsis);
+    final cardHeight = tester.getSize(find.byType(ImmersiveCard)).height;
     expect(find.byIcon(Icons.folder_rounded), findsNothing);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
@@ -73,6 +78,8 @@ void main() {
     await tester.pump();
     expect(find.byIcon(Icons.folder_rounded), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
+    expect(find.byType(OverflowBox), findsOneWidget);
+    expect(tester.getSize(find.byType(ImmersiveCard)).height, cardHeight);
 
     await tester.tap(find.byType(ImmersiveCard));
     await tester.pump();

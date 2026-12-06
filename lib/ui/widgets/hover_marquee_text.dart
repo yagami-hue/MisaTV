@@ -50,7 +50,7 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
 
   bool _hover = false;
   double _textWidth = 0;
-  double _availableWidth = 0;
+  bool _canScroll = false;
 
   bool get _isHovered => widget.externalHover ?? _hover;
 
@@ -71,7 +71,7 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
   }
 
   void _syncAnimation() {
-    if (!_isHovered || _textWidth <= _availableWidth + 0.5) {
+    if (!_isHovered || !_canScroll) {
       _controller.stop();
       if (_controller.value != 0) _controller.value = 0;
       return;
@@ -95,10 +95,9 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
         final available = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : double.infinity;
-        // `Text` widget 默认带一个和字号等大的 strut（强制行高），而裸
-        // `TextPainter` 不会带。高度校准统一在下面用 `_textStyleHeight` 处理。
+        final style = DefaultTextStyle.of(context).style.merge(widget.style);
         final normalPainter = TextPainter(
-          text: TextSpan(text: widget.text, style: widget.style),
+          text: TextSpan(text: widget.text, style: style),
           textAlign: widget.textAlign,
           textDirection: textDirection,
           textScaler: textScaler,
@@ -106,48 +105,34 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
           ellipsis: '…',
         )..layout(maxWidth: available);
         final fullPainter = TextPainter(
-          text: TextSpan(text: widget.text, style: widget.style),
+          text: TextSpan(text: widget.text, style: style),
           textAlign: widget.textAlign,
           textDirection: textDirection,
           textScaler: textScaler,
           maxLines: 1,
         )..layout();
         final textWidth = fullPainter.width;
-        final truncated =
-            normalPainter.didExceedMaxLines || textWidth > available + 0.5;
-        // 高度完全交给 `Text` 自己决定，不再用 `TextPainter.height` 撑
-        // `SizedBox`。painter 只算字体的 em 高度（字号 13 → 13px），而 `Text`
-        // 走 `RenderParagraph`，会把行距与 ascent/descent 一并算进去
-        // （同例实测 19px）。之前用 painter 的高度限制外层，多出来的 6px 没有
-        // 位置，文字的 descender 就被裁掉——表现正是「分类名 / 集数文字下半截
-        // 看不见」。`_textWidth` 仍用 painter 量，它跟高度无关。
+        final truncated = normalPainter.didExceedMaxLines;
+        normalPainter.dispose();
+        fullPainter.dispose();
         _textWidth = textWidth;
-        _availableWidth = available.isFinite ? available : textWidth;
+        _canScroll = truncated && textWidth > available + 0.5;
 
-        if (!truncated) {
-          return Text(
-            widget.text,
-            maxLines: widget.maxLines,
-            overflow: widget.overflow,
-            style: widget.style,
-            textAlign: widget.textAlign,
-          );
-        }
-
-        final hovering = _isHovered;
-        if (hovering) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _syncAnimation();
-          });
-        } else if (_controller.isAnimating) {
+        final scrolling = _isHovered && _canScroll;
+        if (scrolling || _controller.isAnimating) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) _syncAnimation();
           });
         }
 
-        // 悬停滚动分支同样不钳高度：`OverflowBox` 内部本身不受约束，
-        // 这里若用 painter 估算的高度反而会把文字裁掉一截。
-        final content = hovering && textWidth > _availableWidth + 0.5
+        final title = Text(
+          widget.text,
+          maxLines: widget.maxLines,
+          overflow: widget.overflow,
+          style: widget.style,
+          textAlign: widget.textAlign,
+        );
+        final marquee = scrolling
             ? ClipRect(
                 child: AnimatedBuilder(
                   animation: _controller,
@@ -156,7 +141,6 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
                     return OverflowBox(
                       alignment: Alignment.topLeft,
                       maxWidth: double.infinity,
-                      maxHeight: double.infinity,
                       child: Transform.translate(
                         offset: Offset(-shift, 0),
                         child: Row(
@@ -182,12 +166,15 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
                   },
                 ),
               )
-            : Text(
-                widget.text,
-                maxLines: widget.maxLines,
-                overflow: widget.overflow,
-                style: widget.style,
-                textAlign: widget.textAlign,
+            : null;
+        // 静态标题决定高度，避免悬停时海报重新布局。
+        final content = marquee == null
+            ? title
+            : Stack(
+                children: [
+                  Opacity(opacity: 0, child: title),
+                  Positioned.fill(child: marquee),
+                ],
               );
 
         if (widget.externalHover != null) {

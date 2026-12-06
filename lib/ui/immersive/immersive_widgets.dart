@@ -10,6 +10,7 @@ import '../../models/vod.dart';
 import '../../services/discover/cover_images.dart';
 import '../../services/fonts/hero_fonts.dart';
 import '../detail_opener.dart';
+import '../widgets/hover_marquee_text.dart';
 import '../widgets/mouse_drag_scroll.dart';
 import 'designed_title.dart';
 import 'hero_title_style.dart';
@@ -785,10 +786,9 @@ class _ImmersiveCardState extends State<ImmersiveCard> {
               ),
               if (!widget.showText) ...[
                 const SizedBox(height: 8),
-                Text(
+                HoverMarqueeText(
                   widget.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  externalHover: active,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontSize: 15,
                     height: 1.25,

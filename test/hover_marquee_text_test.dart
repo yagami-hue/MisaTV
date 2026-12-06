@@ -13,6 +13,7 @@ void main() {
               width: 110,
               child: HoverMarqueeText(
                 '这是一个特别长的体育比赛直播标题',
+                maxLines: 2,
                 style: TextStyle(fontSize: 16),
               ),
             ),
@@ -22,6 +23,8 @@ void main() {
     );
 
     expect(find.text('这是一个特别长的体育比赛直播标题'), findsOneWidget);
+    final title = find.byType(HoverMarqueeText);
+    final titleHeight = tester.getSize(title).height;
 
     final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await gesture.addPointer(
@@ -30,7 +33,14 @@ void main() {
     await tester.pump();
 
     // 悬停后渲染首尾两份文本，配合横向位移动画形成无缝循环。
-    expect(find.text('这是一个特别长的体育比赛直播标题'), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byType(OverflowBox),
+        matching: find.byType(Text),
+      ),
+      findsNWidgets(2),
+    );
+    expect(tester.getSize(title).height, titleHeight);
     await tester.pump(const Duration(seconds: 2));
 
     await gesture.moveTo(Offset.zero);
@@ -76,7 +86,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('另一个特别长的体育比赛直播标题'), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byType(OverflowBox),
+        matching: find.byType(Text),
+      ),
+      findsNWidgets(2),
+    );
 
     await gesture.moveTo(const Offset(400, 400));
     await tester.pump();
@@ -85,14 +101,18 @@ void main() {
     expect(find.text('另一个特别长的体育比赛直播标题'), findsOneWidget);
   });
 
-  testWidgets('短标题悬停不启动滚动', (tester) async {
+  testWidgets('两行内完整显示的标题悬停不启动滚动', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
           body: Center(
             child: SizedBox(
-              width: 300,
-              child: HoverMarqueeText('短标题', style: TextStyle(fontSize: 16)),
+              width: 100,
+              child: HoverMarqueeText(
+                'short title',
+                maxLines: 2,
+                style: TextStyle(fontSize: 16),
+              ),
             ),
           ),
         ),
@@ -105,7 +125,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('短标题'), findsOneWidget);
+    expect(find.text('short title'), findsOneWidget);
     await gesture.removePointer();
   });
 

@@ -251,7 +251,7 @@ class _PosterCardState extends State<PosterCard> {
                   const SizedBox(height: 8),
                   HoverMarqueeText(
                     item.name,
-                    maxLines: 2,
+                    maxLines: 1,
                     externalHover: hover,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w600,
