@@ -4611,11 +4611,13 @@ class JarSpiderService {
       ...args,
     ];
     argv.insert(0, await _jvmErrorFile());
+    final environment = _spiderUtf8Environment(argv, [ext, ...args]);
     try {
       final host = await JarSpiderHost.start(
         java: java,
         argv: argv,
         timeout: timeout,
+        environment: environment,
       );
       // JVM 会先在 stderr 报实际绑定端口（[host-proxy] listening port=）；
       // 还没报到时用确定性端口兜底，报到了就不覆盖（端口冲突会退化到临时端口）。
@@ -5028,6 +5030,9 @@ class JarSpiderService {
     List<String> extraProps = const [],
     Future<Map<String, String>?> Function(String)? alistPrompt,
   }) async {
+    final useHost = extraProps.any(
+      (prop) => prop.startsWith('-Dmisatv.spider.credentialsDir='),
+    );
     final argv = <String>[
       '-noverify',
       '-Xms16m',
@@ -5056,12 +5061,7 @@ class JarSpiderService {
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
       classpath.join(';'),
-      if (extraProps.any(
-        (prop) => prop.startsWith('-Dmisatv.spider.credentialsDir='),
-      ))
-        'SpiderHost'
-      else
-        'SpiderRunner',
+      useHost ? 'SpiderHost' : 'SpiderRunner',
       jar,
       className,
       method,
@@ -5069,12 +5069,16 @@ class JarSpiderService {
       ...args,
     ];
     argv.insert(0, await _jvmErrorFile());
+    final environment = useHost
+        ? _spiderUtf8Environment(argv, [ext, ...args])
+        : null;
     try {
       final result = await _runProcess(
         java,
         argv,
         timeout: timeout,
         alistPrompt: alistPrompt,
+        environment: environment,
       );
       final stdoutText = result.stdout.trim();
       if (result.timedOut) {
@@ -5112,6 +5116,23 @@ class JarSpiderService {
     }
   }
 
+  Map<String, String>? _spiderUtf8Environment(
+    List<String> argv,
+    List<String> invocation,
+  ) {
+    if (!Platform.isWindows) return null;
+    // Windows JDK 17 decodes argv using the native code page. Send a lossless
+    // copy of Unicode arguments while keeping argv compatible with older JARs.
+    final environment = <String, String>{
+      for (final (index, arg) in invocation.indexed)
+        if (arg.codeUnits.any((unit) => unit > 0x7f))
+          'MISATV_SPIDER_UTF8_ARG_$index': base64Encode(utf8.encode(arg)),
+    };
+    if (environment.isEmpty) return null;
+    argv.insert(0, '-Dmisatv.spider.utf8Args=true');
+    return environment;
+  }
+
   Future<List<String>> _proxyProps(String jarPath) async {
     final port = _proxyPort(jarPath);
     // 入口直接指向**本 JVM 自己的宿主代理**（`com.github.catvod.Proxy` 在 stubs 里，
@@ -5146,8 +5167,9 @@ class JarSpiderService {
     List<String> args, {
     required Duration timeout,
     Future<Map<String, String>?> Function(String)? alistPrompt,
+    Map<String, String>? environment,
   }) async {
-    final proc = await Process.start(exe, args);
+    final proc = await Process.start(exe, args, environment: environment);
     final stdout = proc.stdout.transform(utf8.decoder);
     (Object, StackTrace)? promptError;
     const promptPrefix = '[AListLogin] ';

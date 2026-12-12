@@ -153,8 +153,9 @@ class JarSpiderHost {
     required String java,
     required List<String> argv,
     required Duration timeout,
+    Map<String, String>? environment,
   }) async {
-    final process = await Process.start(java, argv);
+    final process = await Process.start(java, argv, environment: environment);
     final host = JarSpiderHost._(
       process,
       process.stdin,
