@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../core/platform/process_job.dart';
+import '../../core/utils/async_serial_queue.dart';
 
 /// 折叠 JVM stderr 里的 Java 堆栈，并给重复异常降频。
 ///
@@ -124,16 +125,94 @@ class JarSpiderHost {
 
   final List<String> _errors = [];
   final JvmStderrFilter _stderrFilter = JvmStderrFilter();
+  final List<Map<String, dynamic>> _pendingEvents = [];
   StreamSubscription<String>? _errSub;
   StreamSubscription<String>? _outSub;
   bool _closed = false;
   bool _exited = false;
+  bool _closeNotified = false;
+  void Function()? _onClosed;
+  Completer<String>? _firstResultWaiter;
+  Timer? _firstResultTimer;
+  bool _scanRequestedBeforeFirstResult = false;
+  final AsyncSerialQueue _playAgainQueue = AsyncSerialQueue();
+  final Map<String, Completer<String>> _playbackResults = {};
+  int _playbackRequestSequence = 0;
+  String? _activePlaybackRequest;
+  Timer? _playbackResultTimer;
+
+  /// True after this process emitted an image dialog while resolving playback.
+  bool usedScanDialog = false;
+
+  /// Updated by the current playback attempt before it sends `playAgain`.
+  void Function()? onPlaybackUserCancel;
 
   /// 首个非事件行（`SpiderHost --hold` 打完结果后 println 的那一行）。
   final Completer<String> _result = Completer<String>();
 
   /// 宿主主动推来的事件（配置中心原生对话框的显示 / 关闭）。
-  void Function(Map<String, dynamic> event)? onEvent;
+  void Function(Map<String, dynamic>)? _onEvent;
+  set onClosed(void Function()? handler) {
+    _onClosed = handler;
+    if (_closeNotified && handler != null) {
+      _onClosed = null;
+      try {
+        handler();
+      } catch (_) {}
+    }
+  }
+
+  set onEvent(void Function(Map<String, dynamic>)? handler) {
+    if (_closed || _exited || _closeNotified) {
+      _onEvent = null;
+      _pendingEvents.clear();
+      return;
+    }
+    _onEvent = handler;
+    if (handler == null || _pendingEvents.isEmpty) return;
+    final queued = List<Map<String, dynamic>>.of(_pendingEvents);
+    _pendingEvents.clear();
+    for (final event in queued) {
+      try {
+        handler(event);
+      } catch (_) {
+        // Event handler failures must not break stdout result delivery.
+      }
+    }
+  }
+
+  void _dispatchEvent(Map<String, dynamic> event) {
+    final handler = _onEvent;
+    if (handler == null) {
+      if (_pendingEvents.length == 32) _pendingEvents.removeAt(0);
+      _pendingEvents.add(event);
+      return;
+    }
+    try {
+      handler(event);
+    } catch (_) {
+      // Event handler failures must not break stdout result delivery.
+    }
+  }
+
+  void _notifyClosed() {
+    if (_closeNotified) return;
+    _closeNotified = true;
+    _playbackResultTimer?.cancel();
+    _playbackResultTimer = null;
+    for (final waiter in _playbackResults.values) {
+      if (!waiter.isCompleted) {
+        waiter.completeError(StateError('常驻取流进程已关闭'));
+      }
+    }
+    _playbackResults.clear();
+    _activePlaybackRequest = null;
+    final handler = _onClosed;
+    _onClosed = null;
+    try {
+      handler?.call();
+    } catch (_) {}
+  }
 
   /// 宿主代理实际端口（`-Dtvbox.proxy.port`；壳返回的 `do=pan` / `do=proxy` 地址要按它对齐）。
   int proxyPort = 0;
@@ -175,6 +254,7 @@ class JarSpiderHost {
     unawaited(
       process.exitCode.then((_) {
         host._exited = true;
+        host._notifyClosed();
         for (final out in host._stderrFilter.flush()) {
           if (host._errors.length > 60) host._errors.removeAt(0);
           host._errors.add(out);
@@ -199,13 +279,11 @@ class JarSpiderHost {
       decoded = null;
     }
     if (decoded is Map && decoded['ev'] != null) {
-      final handler = onEvent;
-      if (handler != null) {
-        try {
-          handler(Map<String, dynamic>.from(decoded));
-        } catch (_) {
-          // 事件处理失败不能影响结果行。
-        }
+      final event = Map<String, dynamic>.from(decoded);
+      if (event['ev'] == 'playResult') {
+        _completePlaybackResult(event);
+      } else {
+        _dispatchEvent(event);
       }
       return;
     }
@@ -214,14 +292,120 @@ class JarSpiderHost {
 
   /// 读第一行结果（`SpiderHost --hold` 在挂住之前会先 println + flush）。
   Future<String> firstResult(Duration timeout) async {
+    final waiter = Completer<String>();
+    _firstResultWaiter = waiter;
+    _result.future.then<void>(
+      (value) {
+        if (!waiter.isCompleted) waiter.complete(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!waiter.isCompleted) waiter.completeError(error, stack);
+      },
+    );
+    _armFirstResultTimeout(
+      _scanRequestedBeforeFirstResult ? const Duration(minutes: 2) : timeout,
+    );
     try {
-      return await _result.future.timeout(timeout);
+      return await waiter.future;
     } on TimeoutException {
       await close();
       throw TimeoutException('常驻取流进程超时未返回');
     } on StateError {
       await close();
       throw StateError('常驻取流进程无输出（可能已崩溃）');
+    } finally {
+      _firstResultTimer?.cancel();
+      _firstResultTimer = null;
+      if (identical(_firstResultWaiter, waiter)) _firstResultWaiter = null;
+    }
+  }
+
+  /// QR 在 `playerContent` 结果前弹出时，保留足够的扫码时间，即使它靠近常规超时。
+  void extendFirstResultTimeout(Duration timeout) {
+    if (_result.isCompleted) return;
+    if (_firstResultWaiter == null) {
+      _scanRequestedBeforeFirstResult = true;
+      return;
+    }
+    _armFirstResultTimeout(timeout);
+  }
+
+  void _armFirstResultTimeout(Duration timeout) {
+    final waiter = _firstResultWaiter;
+    if (waiter == null || waiter.isCompleted) return;
+    _firstResultTimer?.cancel();
+    _firstResultTimer = Timer(timeout, () {
+      if (!waiter.isCompleted) {
+        waiter.completeError(TimeoutException('常驻取流进程超时未返回'));
+      }
+    });
+  }
+
+  /// Requests another episode from this authenticated spider instance.
+  /// Requests are serialized both here and in the native playback worker.
+  Future<String> playAgain(List<String> args, {required Duration timeout}) =>
+      _playAgainQueue.run(() async {
+        if (!alive) throw StateError('常驻取流进程已关闭');
+        final id = 'play-${++_playbackRequestSequence}';
+        final waiter = Completer<String>();
+        _playbackResults[id] = waiter;
+        _activePlaybackRequest = id;
+        _armPlaybackResultTimeout(id, timeout);
+        final write = Future<void>.sync(() {
+          _stdin.writeln(
+            jsonEncode({'cmd': 'playAgain', 'id': id, 'args': args}),
+          );
+          return _stdin.flush().timeout(const Duration(seconds: 2));
+        });
+        try {
+          final values = await Future.wait<Object?>([
+            waiter.future,
+            write,
+          ], eagerError: true);
+          return values.first as String;
+        } on TimeoutException {
+          // A timed-out call may still be using the source object; discard the JVM so a
+          // later episode cannot overlap that request.
+          await killNow();
+          throw TimeoutException('常驻取流进程超时未返回');
+        } finally {
+          _playbackResultTimer?.cancel();
+          _playbackResultTimer = null;
+          _playbackResults.remove(id);
+          if (_activePlaybackRequest == id) _activePlaybackRequest = null;
+        }
+      });
+
+  void extendPlaybackResultTimeout(Duration timeout) {
+    final id = _activePlaybackRequest;
+    if (id != null) _armPlaybackResultTimeout(id, timeout);
+  }
+
+  void markScanDialogUsed() => usedScanDialog = true;
+
+  void _armPlaybackResultTimeout(String id, Duration timeout) {
+    final waiter = _playbackResults[id];
+    if (waiter == null || waiter.isCompleted) return;
+    _playbackResultTimer?.cancel();
+    _playbackResultTimer = Timer(timeout, () {
+      if (!waiter.isCompleted) {
+        waiter.completeError(TimeoutException('常驻取流进程超时未返回'));
+      }
+    });
+  }
+
+  void _completePlaybackResult(Map<String, dynamic> event) {
+    final id = (event['id'] ?? '').toString();
+    final waiter = _playbackResults[id];
+    if (waiter == null || waiter.isCompleted) return;
+    if (_activePlaybackRequest == id) {
+      _playbackResultTimer?.cancel();
+      _playbackResultTimer = null;
+    }
+    if (event['ok'] == true) {
+      waiter.complete('${event['data'] ?? ''}');
+    } else {
+      waiter.completeError(StateError('${event['data'] ?? '播放失败'}'));
     }
   }
 
@@ -240,6 +424,7 @@ class JarSpiderHost {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _notifyClosed();
     try {
       _stdin.writeln('quit');
       await _stdin.flush().timeout(const Duration(seconds: 2));
@@ -264,6 +449,7 @@ class JarSpiderHost {
   Future<void> killNow() async {
     if (_closed) return;
     _closed = true;
+    _notifyClosed();
     try {
       _stdin.writeln('quit');
       await _stdin.flush().timeout(const Duration(milliseconds: 300));

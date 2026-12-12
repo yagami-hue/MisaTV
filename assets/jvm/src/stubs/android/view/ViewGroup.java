@@ -33,6 +33,92 @@ public class ViewGroup extends View implements ViewParent {
         public LayoutParams(int width, int height) {
             super(width, height);
         }
+
+        public LayoutParams(Context context, AttributeSet attrs) {
+            super(context, attrs);
+        }
+
+        public LayoutParams(View.LayoutParams source) {
+            super(source);
+        }
+    }
+
+    /** Android-compatible margin params used by FrameLayout-based QR dialogs. */
+    public static class MarginLayoutParams extends LayoutParams {
+        private static final int UNDEFINED_MARGIN = Integer.MIN_VALUE;
+
+        public int leftMargin;
+        public int topMargin;
+        public int rightMargin;
+        public int bottomMargin;
+        private int startMargin = UNDEFINED_MARGIN;
+        private int endMargin = UNDEFINED_MARGIN;
+
+        public MarginLayoutParams(int width, int height) {
+            super(width, height);
+        }
+
+        public MarginLayoutParams(Context context, AttributeSet attrs) {
+            super(context, attrs);
+        }
+
+        public MarginLayoutParams(ViewGroup.LayoutParams source) {
+            super(source);
+            if (source instanceof MarginLayoutParams) {
+                MarginLayoutParams margins = (MarginLayoutParams) source;
+                leftMargin = margins.leftMargin;
+                topMargin = margins.topMargin;
+                rightMargin = margins.rightMargin;
+                bottomMargin = margins.bottomMargin;
+                startMargin = margins.startMargin;
+                endMargin = margins.endMargin;
+            }
+        }
+
+        public MarginLayoutParams(View.LayoutParams source) {
+            super(source);
+        }
+
+        public MarginLayoutParams(MarginLayoutParams source) {
+            super(source);
+            leftMargin = source.leftMargin;
+            topMargin = source.topMargin;
+            rightMargin = source.rightMargin;
+            bottomMargin = source.bottomMargin;
+            startMargin = source.startMargin;
+            endMargin = source.endMargin;
+        }
+
+        public void setMargins(int left, int top, int right, int bottom) {
+            leftMargin = left;
+            topMargin = top;
+            rightMargin = right;
+            bottomMargin = bottom;
+        }
+
+        public void setMarginStart(int start) {
+            startMargin = start;
+        }
+
+        public int getMarginStart() {
+            return startMargin == UNDEFINED_MARGIN ? leftMargin : startMargin;
+        }
+
+        public void setMarginEnd(int end) {
+            endMargin = end;
+        }
+
+        public int getMarginEnd() {
+            return endMargin == UNDEFINED_MARGIN ? rightMargin : endMargin;
+        }
+
+        public boolean isMarginRelative() {
+            return startMargin != UNDEFINED_MARGIN || endMargin != UNDEFINED_MARGIN;
+        }
+
+        public void resolveLayoutDirection(int layoutDirection) {
+            // Desktop has no RTL layout pass; preserve values for callers without rewriting margins.
+        }
     }
 
     public interface OnHierarchyChangeListener {

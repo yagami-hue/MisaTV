@@ -2,7 +2,10 @@ package android.app;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.view.Display;
+import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 
 /**
  * 桌面端 Activity stub。
@@ -16,6 +19,7 @@ public class Activity extends Context {
 
     private final Window window = new Window();
     private final Application application = new Application();
+    private final WindowManager windowManager = new DesktopWindowManager();
 
     public Application getApplication() {
         return application;
@@ -31,6 +35,15 @@ public class Activity extends Context {
 
     public Window getWindow() {
         return window;
+    }
+
+    public WindowManager getWindowManager() {
+        return windowManager;
+    }
+
+    @Override
+    public Object getSystemService(String name) {
+        return WINDOW_SERVICE.equals(name) ? windowManager : super.getSystemService(name);
     }
 
     public ComponentName getComponentName() {
@@ -59,5 +72,26 @@ public class Activity extends Context {
     /** 0 = PERMISSION_GRANTED：桌面不拦权限。 */
     public int checkSelfPermission(String permission) {
         return 0;
+    }
+
+    private static final class DesktopWindowManager implements WindowManager {
+        private final Display display = new Display() {};
+
+        @Override
+        public Display getDefaultDisplay() {
+            return display;
+        }
+
+        @Override
+        public void addView(View view, View.LayoutParams params) {}
+
+        @Override
+        public void updateViewLayout(View view, View.LayoutParams params) {}
+
+        @Override
+        public void removeView(View view) {}
+
+        @Override
+        public void removeViewImmediate(View view) {}
     }
 }

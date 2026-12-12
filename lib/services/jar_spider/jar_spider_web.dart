@@ -1,5 +1,17 @@
 import '../../models/site_config.dart';
+import '../../models/spider_dialog.dart';
 import '../../models/vod.dart';
+
+typedef SpiderPlaybackDialogPresenter = Future<void> Function(
+  SpiderDialogEvent dialog,
+  SpiderDialogHost host,
+  Future<void> dismissed,
+);
+
+/// Web has no local JVM playback dialog bridge; keep the conditional-export API compatible.
+void setSpiderPlaybackDialogPresenter(
+  SpiderPlaybackDialogPresenter presenter,
+) {}
 
 /// Web 版没有 JVM，JAR 蜘蛛不可用；接口保持与 IO 版一致。
 class JarSpiderService {
@@ -17,6 +29,10 @@ class JarSpiderService {
   bool Function()? guestDriveEnabled;
 
   Future<void> resetDriveState() async {}
+
+  Future<void> stopPlayback() async {}
+
+  bool supportsWindowsNativePlaybackScan(String flag) => false;
 
   String globalJar = '';
 

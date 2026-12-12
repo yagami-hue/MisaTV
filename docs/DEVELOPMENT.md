@@ -641,6 +641,27 @@ Windows 发布包的 JRE / dex2jar / Maven 宿主库 / Python 依赖 / Node / un
 或旧版本安装。macOS 的
 `tool/prepare_macos_runtimes.sh` 已实现，但发布 CI 尚未执行，详见下节。
 
+### Windows 蜘蛛兼容层发布
+
+修改 `assets/jvm/src/` 后，用 Java 17 重新生成 `assets/jvm/` 下的四个兼容层 JAR。
+
+| JAR | 要更新的类 |
+|---|---|
+| `spider-host.jar` | 蜘蛛宿主、播放请求处理和 Windows 凭据桥 |
+| `stubs.jar` | Android UI stub、桌面布局兼容类型和 `UiBridge` / `ViewTree`。保留仓库仅以类文件提供的其他 stub |
+| `prefs-shim.jar` | `SharedPreferences` 及其内部类。此 JAR 在 classpath 中优先于 `stubs.jar` |
+| `shell-shim.jar` | `DexNative` 及其内部类 |
+
+布局兼容签名已在 Android stub 源码中提供，编译时一并生成。打包时保留
+`stubs.jar` 原有的 `SharedPreferences` 类和内部类。
+
+重编后运行 `tool/prepare_windows_runtimes.ps1`，脚本会把四个 JAR 从 `assets/jvm/`
+同步到 `runtime/shims/`。发布包须把这一份 `runtime/` 复制到 `MisaTV.exe` 旁。
+验证旧安装时，也要检查 exe 旁实际加载的 `runtime/shims/` 与新 JAR 内容一致。
+
+Windows JAR 线路匹配夸克、夸父或 UC「优汐智」，且当前窗口已注册扫码入口时，
+宿主允许蜘蛛保留自己的授权判断。其他线路继续按上游的登录闸门与普通取流超时执行。
+
 Yaozhi MPV：设置项初始化时静默请求 latest release，只有已安装且远端数字版本更高
 时才显示「更新」按钮；不弹窗、不强制、不在启动时提醒。更新先下载/解压到
 `mpv-yaozhi.new`，全部成功后才替换旧目录，失败保留旧版本。

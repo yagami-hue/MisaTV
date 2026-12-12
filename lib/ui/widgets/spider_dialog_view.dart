@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../../models/spider_dialog.dart';
@@ -19,33 +22,90 @@ Future<void> showSpiderDialog(
   );
 }
 
+/// Builds the shared dialog body for a presenter that owns route dismissal itself.
+Widget buildSpiderDialogView(
+  SpiderDialogEvent event,
+  SpiderDialogHost host, {
+  Future<void> Function()? onClose,
+}) => _SpiderDialogView(event: event, host: host, onClose: onClose);
+
 class _SpiderDialogView extends StatelessWidget {
-  const _SpiderDialogView({required this.event, required this.host});
+  const _SpiderDialogView({
+    required this.event,
+    required this.host,
+    this.onClose,
+  });
 
   final SpiderDialogEvent event;
   final SpiderDialogHost host;
+  final Future<void> Function()? onClose;
 
   @override
   Widget build(BuildContext context) {
-    final content = event.tree != null
-        ? _buildNode(context, event.tree!)
-        : (event.message.isEmpty
-              ? const SizedBox.shrink()
-              : Text(event.message));
-    return AlertDialog(
-      title: event.title.isEmpty ? null : Text(event.title),
-      content: SingleChildScrollView(child: content),
-      actions: [
-        for (final b in event.buttons)
-          TextButton(
-            onPressed: () async {
-              // 对话框按钮（确定 / 取消）：回传后关闭本层；蜘蛛若再弹窗会作为新事件到来。
-              await host.button(b.which);
-              if (context.mounted) Navigator.of(context).maybePop();
-            },
-            child: Text(b.text),
-          ),
-      ],
+    final content = event.image.isNotEmpty
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.all(10),
+                child: Image.memory(
+                  base64Decode(event.image),
+                  width: 250,
+                  height: 250,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.none,
+                  gaplessPlayback: true,
+                ),
+              ),
+              if (event.message.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(event.message, textAlign: TextAlign.center),
+              ],
+            ],
+          )
+        : (event.tree != null
+              ? _buildNode(context, event.tree!)
+              : (event.message.isEmpty
+                    ? const SizedBox.shrink()
+                    : Text(event.message)));
+    final title = event.title.isEmpty
+        ? (event.image.isNotEmpty ? '网盘扫码登录' : '')
+        : event.title;
+    return PopScope<Object?>(
+      canPop: onClose == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && onClose != null) unawaited(onClose!());
+      },
+      child: AlertDialog(
+        title: title.isEmpty && onClose == null
+            ? null
+            : Row(
+                children: [
+                  if (title.isNotEmpty) Expanded(child: Text(title)),
+                  if (onClose != null)
+                    IconButton(
+                      tooltip: '关闭',
+                      onPressed: () => unawaited(onClose!()),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                ],
+              ),
+        content: SingleChildScrollView(child: content),
+        actions: [
+          for (final b in event.buttons)
+            TextButton(
+              onPressed: () async {
+                // 对话框按钮（确定 / 取消）：回传后关闭本层；蜘蛛若再弹窗会作为新事件到来。
+                await host.button(b.which);
+                if (onClose == null && context.mounted) {
+                  Navigator.of(context).maybePop();
+                }
+              },
+              child: Text(b.text),
+            ),
+        ],
+      ),
     );
   }
 

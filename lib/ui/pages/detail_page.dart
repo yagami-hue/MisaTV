@@ -435,6 +435,8 @@ class _DetailPageState extends State<DetailPage> {
     // 可选增强（哔哩）不拦：没 Cookie 也能播 360P / 480P，只是画质低。
     final hint = driveHintFromFlag(flag);
     if (allowLogin &&
+        !(site.isJarSpider &&
+            app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) &&
         hint != null &&
         hint.supported &&
         !hint.optional &&
@@ -493,6 +495,28 @@ class _DetailPageState extends State<DetailPage> {
     final config = app.config;
     if (config == null) return;
 
+    // The standalone player owns a separate Flutter isolate and its own
+    // JarSpiderService. Start playback there so the first QR authorization and
+    // later episode switches share that same authenticated JVM.
+    if (site.isJarSpider &&
+        app.sourceService.jar.supportsWindowsNativePlaybackScan(flag) &&
+        shouldUseStandalonePlayer(app)) {
+      await openVodPlayer(
+        context,
+        app,
+        PlayerSession(
+          detail: detail,
+          site: site,
+          flag: flag,
+          episodeIndex: index,
+          episodes: episodes,
+          startPositionMs: startMs,
+        ),
+        rootNavigator: true,
+      );
+      return;
+    }
+
     var cancelled = false;
     var stopped = false;
     final gate = ValueNotifier<_PlayGateState>(const _PlayGateState.loading());
@@ -524,6 +548,10 @@ class _DetailPageState extends State<DetailPage> {
           : detail.name.trim();
       if (name.isEmpty) return;
       cancelled = true;
+      if (site.isJarSpider &&
+          app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) {
+        unawaited(app.sourceService.jar.stopPlayback());
+      }
       removeGate();
       _search(name);
     }
@@ -544,6 +572,10 @@ class _DetailPageState extends State<DetailPage> {
       if (cancelled) return;
       cancelled = true;
       stopped = true;
+      if (site.isJarSpider &&
+          app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) {
+        unawaited(app.sourceService.jar.stopPlayback());
+      }
       _opening = false;
       cancelHintTimer?.cancel();
       removeGate();
@@ -580,6 +612,11 @@ class _DetailPageState extends State<DetailPage> {
         isCancelled: () => stopped,
       ).timeout(timeout);
     } on TimeoutException {
+      if (!cancelled &&
+          site.isJarSpider &&
+          app.sourceService.jar.supportsWindowsNativePlaybackScan(flag)) {
+        unawaited(app.sourceService.jar.stopPlayback());
+      }
       showError(
         '加载超时',
         '资源加载超过 ${timeout.inMinutes >= 2 ? '${timeout.inMinutes} 分钟' : '${timeout.inSeconds} 秒'}'

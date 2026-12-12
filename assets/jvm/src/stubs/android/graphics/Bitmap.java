@@ -1,5 +1,10 @@
 package android.graphics;
 
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.OutputStream;
+import javax.imageio.ImageIO;
+
 /**
  * 桌面端 Bitmap stub（带像素缓冲）。
  *
@@ -43,6 +48,20 @@ public class Bitmap {
 
     public static Bitmap createBitmap(int width, int height, Config config, boolean hasAlpha) {
         return new Bitmap(width, height);
+    }
+
+    public static Bitmap createBitmap(int[] colors, int width, int height, Config config) {
+        return createBitmap(colors, 0, width, width, height, config);
+    }
+
+    public static Bitmap createBitmap(
+            int[] colors, int offset, int stride, int width, int height, Config config) {
+        if (colors == null || width < 0 || height < 0 || stride < width) {
+            throw new IllegalArgumentException("Invalid bitmap pixels");
+        }
+        Bitmap bitmap = new Bitmap(width, height);
+        bitmap.setPixels(colors, offset, stride, 0, 0, width, height);
+        return bitmap;
     }
 
     public static Bitmap createBitmap(Bitmap source) {
@@ -149,9 +168,16 @@ public class Bitmap {
         return createBitmap(this);
     }
 
-    /** 桌面端不编码，返回 false（调用方通常只关心不崩）。 */
-    public boolean compress(CompressFormat format, int quality, java.io.OutputStream stream) {
-        return false;
+    /** Encode pixel-backed bitmaps so a desktop player can display QR images. */
+    public boolean compress(CompressFormat format, int quality, OutputStream stream) {
+        if (format != CompressFormat.PNG || stream == null || width <= 0 || height <= 0) return false;
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(0, 0, width, height, pixels, 0, width);
+        try {
+            return ImageIO.write(image, "png", stream);
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
     /** 供桥接层取出整幅像素（用于把二维码等图传给 Flutter 显示）。 */

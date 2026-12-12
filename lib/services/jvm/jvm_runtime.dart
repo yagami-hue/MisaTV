@@ -198,7 +198,7 @@ class JvmRuntime {
 
   /// 内置兼容层版本号：改了 assets/jvm 里的 jar（stubs / shell-shim / SpiderHost…）就 +1。
   /// 已安装目录只有在版本号变化时才整体刷新，避免每次启动都读一遍 5MB 资产。
-  static const _shimsRev = 17;
+  static const _shimsRev = 20;
 
   /// 老安装目录升级：把随包内置的兼容层刷新到当前版本（运行中的 JVM 占用时下次再试）。
   Future<void> ensureShims() async {
@@ -242,16 +242,31 @@ class JvmRuntime {
       data.offsetInBytes,
       data.lengthInBytes,
     );
-    // 内置 jar 会随应用升级（如 SpiderHost 的类加载器修复）：只看「文件存在」会
-    // 让老安装目录永远停在旧版本。大小不同即视为新版本并覆盖。
-    if (!file.existsSync() || file.lengthSync() != bytes.length) {
-      try {
-        file.parent.createSync(recursive: true);
-        final tmp = File('${file.path}.tmp');
-        tmp.writeAsBytesSync(bytes, flush: true);
-        tmp.renameSync(file.path);
-      } catch (_) {
-        // 被运行中的 JVM 占用 → 下次启动再替换。
+    // Compare bytes so same-size shim rebuilds also refresh older installs.
+    if (file.existsSync() && listEquals(file.readAsBytesSync(), bytes)) {
+      return file;
+    }
+    file.parent.createSync(recursive: true);
+    final tmp = File(
+      '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      tmp.writeAsBytesSync(bytes, flush: true);
+      // Dart's rename replaces an existing destination atomically where supported.
+      // If Windows still has the old JAR locked, it fails and the revision marker
+      // remains stale so the next startup can retry without risking the old file.
+      tmp.renameSync(file.path);
+      if (!file.existsSync() || !listEquals(file.readAsBytesSync(), bytes)) {
+        throw FileSystemException(
+          'Bundled shim replacement incomplete',
+          file.path,
+        );
+      }
+    } finally {
+      if (tmp.existsSync()) {
+        try {
+          tmp.deleteSync();
+        } catch (_) {}
       }
     }
     return file;

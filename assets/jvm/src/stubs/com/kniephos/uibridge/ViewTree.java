@@ -2,15 +2,19 @@ package com.kniephos.uibridge;
 
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +36,7 @@ public final class ViewTree {
     private static final AtomicInteger SEQ = new AtomicInteger(0);
     private static final ConcurrentHashMap<String, View> NODES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Dialog> DIALOGS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, List<String>> DIALOG_NODES = new ConcurrentHashMap<>();
 
     private static volatile Field clickField;
     private static volatile boolean clickFieldResolved;
@@ -53,7 +58,10 @@ public final class ViewTree {
     }
 
     public static void unregister(String id) {
-        if (id != null) DIALOGS.remove(id);
+        if (id == null) return;
+        DIALOGS.remove(id);
+        List<String> nodeIds = DIALOG_NODES.remove(id);
+        if (nodeIds != null) for (String nodeId : nodeIds) NODES.remove(nodeId);
     }
 
     /** 序列化一个已显示的对话框（含标题 / 消息 / 按钮 / 内容视图树）。 */
@@ -90,14 +98,19 @@ public final class ViewTree {
         if (content == null && dialog instanceof AlertDialog) {
             content = ((AlertDialog) dialog).getView();
         }
-        out.put("tree", content == null ? null : serializeView(content));
+        List<String> nodeIds = new ArrayList<>();
+        out.put("tree", content == null ? null : serializeView(content, nodeIds));
+        DIALOG_NODES.put(dlgId, nodeIds);
+        String image = imageOf(content);
+        if (image != null) out.put("image", image);
         return out;
     }
 
-    private static Map<String, Object> serializeView(View v) {
+    private static Map<String, Object> serializeView(View v, List<String> nodeIds) {
         Map<String, Object> m = new LinkedHashMap<>();
         String id = "n" + SEQ.incrementAndGet();
         NODES.put(id, v);
+        nodeIds.add(id);
         m.put("id", id);
         m.put("type", typeOf(v));
         m.put("clickable", hasClickListener(v));
@@ -124,11 +137,40 @@ public final class ViewTree {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View child = vg.getChildAt(i);
-                if (child != null) children.add(serializeView(child));
+                if (child != null) children.add(serializeView(child, nodeIds));
             }
         }
         m.put("children", children);
         return m;
+    }
+
+    /** Returns the first embedded bitmap as PNG so Flutter can display a native QR view. */
+    private static String imageOf(View view) {
+        if (view == null) return null;
+        if (view instanceof ImageView) {
+            Bitmap bitmap = ((ImageView) view).getBitmap();
+            long pixels = bitmap == null ? 0L : (long) bitmap.getWidth() * bitmap.getHeight();
+            if (bitmap != null && bitmap.getWidth() > 0 && bitmap.getHeight() > 0
+                    && pixels <= 4L * 1024 * 1024) {
+                try {
+                    ByteArrayOutputStream png = new ByteArrayOutputStream();
+                    if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, png)
+                            && png.size() <= 4 * 1024 * 1024) {
+                        return Base64.getEncoder().encodeToString(png.toByteArray());
+                    }
+                } catch (Throwable t) {
+                    System.err.println("[SpiderHost] 二维码图像编码失败: " + t.getClass().getSimpleName());
+                }
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                String image = imageOf(group.getChildAt(i));
+                if (image != null) return image;
+            }
+        }
+        return null;
     }
 
     private static String typeOf(View v) {

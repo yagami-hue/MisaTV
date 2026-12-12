@@ -12,9 +12,11 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import android.app.AlertDialog;
@@ -51,6 +53,9 @@ import com.kniephos.uibridge.ViewTree;
  *   读到 EOF 或 "quit" 行退出。
  */
 public class SpiderHost {
+
+  /** Serializes a dialog's show event against a fast dismiss from another spider thread. */
+  private static final Object DIALOG_EVENT_LOCK = new Object();
 
   /** ★ 宿主代理实际绑定端口（ensureHostProxy 后生效；信封 `pp` 字段上报给宿主） */
   private static int hostProxyPort = -1;
@@ -98,6 +103,10 @@ public class SpiderHost {
   }
 
   public static void main(String[] args) {
+    if (Boolean.getBoolean("misatv.spider.playbackScanDialogs")) {
+      // Initialize the desktop stub's main-loop identity before playerContent runs on a worker.
+      android.os.Looper.getMainLooper();
+    }
     // 站源载荷（尤其加固壳）可能自己调用 System.exit 杀死宿主。
     // 在加载任何 spider jar 之前安装守卫：宿主自己的退出照常放行，
     // 载荷发起的退出只让本次 RPC 失败，进程继续服务后续请求。
@@ -114,24 +123,28 @@ public class SpiderHost {
     final com.google.gson.Gson mainGson = new com.google.gson.Gson();
     UiBridge.setListener(new UiBridge.Listener() {
       @Override public void onDialogShown(Dialog dialog) {
-        try {
-          emitEvent(realOut, mainGson, ViewTree.serialize(dialog));
-        } catch (Throwable t) {
-          System.err.println("[SpiderHost] 对话框序列化失败: " + t);
+        synchronized (DIALOG_EVENT_LOCK) {
+          try {
+            emitEvent(realOut, mainGson, ViewTree.serialize(dialog));
+          } catch (Throwable t) {
+            System.err.println("[SpiderHost] 对话框序列化失败: " + t);
+          }
         }
       }
       @Override public void onDialogDismissed(Dialog dialog) {
-        try {
-          String id = ViewTree.idOf(dialog);
-          if (!id.isEmpty()) {
-            LinkedHashMap<String, Object> ev = new LinkedHashMap<>();
-            ev.put("ev", "dialogDismissed");
-            ev.put("id", id);
-            emitEvent(realOut, mainGson, ev);
-            ViewTree.unregister(id);
+        synchronized (DIALOG_EVENT_LOCK) {
+          try {
+            String id = ViewTree.idOf(dialog);
+            if (!id.isEmpty()) {
+              LinkedHashMap<String, Object> ev = new LinkedHashMap<>();
+              ev.put("ev", "dialogDismissed");
+              ev.put("id", id);
+              emitEvent(realOut, mainGson, ev);
+              ViewTree.unregister(id);
+            }
+          } catch (Throwable t) {
+            System.err.println("[SpiderHost] 对话框关闭事件失败: " + t);
           }
-        } catch (Throwable t) {
-          System.err.println("[SpiderHost] 对话框关闭事件失败: " + t);
         }
       }
     });
@@ -158,24 +171,53 @@ public class SpiderHost {
       Env env = setupEnv(jars);
       bindHostProxyLoader(env.cl);
       String[] invocation = args.length > 3 ? Arrays.copyOfRange(args, 3, args.length) : new String[0];
-      String result = "alistLogin".equals(args[2])
-          ? AListLoginBridge.setup(newSpider(env, args[1], invocation), realOut)
-          : dispatch(env, args[1], args[2], invocation, null);
-      realOut.println(result == null ? "" : result);
-      realOut.flush();
+      boolean interactivePlayback = hold
+          && "playerContent".equals(args[2])
+          && Boolean.getBoolean("misatv.spider.playbackScanDialogs");
+      String result;
+      if (interactivePlayback) {
+        // Keep stdin available while playerContent waits for a scan. UI commands sent by
+        // Flutter have to reach the original Android Dialog before the spider can return.
+        final String callClass = args[1];
+        final String callMethod = args[2];
+        // The shell's site instance is initialized on the host thread; only playerContent
+        // moves to a worker, matching the original scan path and preserving init thread state.
+        final Object spider = newSpider(env, callClass, invocation);
+        Future<String> call = PLAYBACK_WORKER.submit(() -> dispatchMethod(spider, callMethod, invocation));
+        PlaybackHoldSession playback = new PlaybackHoldSession(spider, invocation);
+        Thread commands = new Thread(
+            () -> readHoldCommands(mainGson, realOut, playback), "misatv-playback-ui");
+        commands.setDaemon(true);
+        commands.start();
+        try {
+          result = call.get();
+        } catch (ExecutionException e) {
+          throw unwrap(e.getCause() == null ? e : e.getCause());
+        }
+        synchronized (realOut) {
+          realOut.println(result == null ? "" : result);
+          realOut.flush();
+        }
+        // The reader thread owns stdin from now on. Keep this process alive so playback can
+        // still send a later cancel or quit command after playerContent has returned.
+        new CountDownLatch(1).await();
+        return;
+      } else {
+        result = "alistLogin".equals(args[2])
+            ? AListLoginBridge.setup(newSpider(env, args[1], invocation), realOut)
+            : dispatch(env, args[1], args[2], invocation, null);
+      }
+      synchronized (realOut) {
+        realOut.println(result == null ? "" : result);
+        realOut.flush();
+      }
       if (hold) {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         String line;
         while ((line = in.readLine()) != null) {
           String t = line.trim();
           if ("quit".equals(t)) break;
-          if (t.isEmpty()) continue;
-          // 配置中心对话框的 UI 命令（点击 / 输入 / 按钮 / 关闭）：播放链路只发 quit，
-          // 这里多认一种 JSON 命令行，其余无法解析的行忽略。
-          try {
-            com.google.gson.JsonObject cmd = mainGson.fromJson(t, com.google.gson.JsonObject.class);
-            if (cmd != null && cmd.has("cmd")) handleUiCommand(cmd);
-          } catch (Throwable ig) { }
+          handleHoldCommand(t, mainGson);
         }
         System.exit(0); // 宿主已放手（播放结束/应用退出）；壳内守护线程不保证自然结束
       }
@@ -308,24 +350,28 @@ public class SpiderHost {
     // 用户点击 / 输入经 stdin 的 cmd 命令回到这里。
     UiBridge.setListener(new UiBridge.Listener() {
       @Override public void onDialogShown(Dialog dialog) {
-        try {
-          emitEvent(realOut, gson, ViewTree.serialize(dialog));
-        } catch (Throwable t) {
-          System.err.println("[SpiderHost] 对话框序列化失败: " + t);
+        synchronized (DIALOG_EVENT_LOCK) {
+          try {
+            emitEvent(realOut, gson, ViewTree.serialize(dialog));
+          } catch (Throwable t) {
+            System.err.println("[SpiderHost] 对话框序列化失败: " + t);
+          }
         }
       }
       @Override public void onDialogDismissed(Dialog dialog) {
-        try {
-          String id = ViewTree.idOf(dialog);
-          if (!id.isEmpty()) {
-            LinkedHashMap<String, Object> ev = new LinkedHashMap<>();
-            ev.put("ev", "dialogDismissed");
-            ev.put("id", id);
-            emitEvent(realOut, gson, ev);
-            ViewTree.unregister(id);
+        synchronized (DIALOG_EVENT_LOCK) {
+          try {
+            String id = ViewTree.idOf(dialog);
+            if (!id.isEmpty()) {
+              LinkedHashMap<String, Object> ev = new LinkedHashMap<>();
+              ev.put("ev", "dialogDismissed");
+              ev.put("id", id);
+              emitEvent(realOut, gson, ev);
+              ViewTree.unregister(id);
+            }
+          } catch (Throwable t) {
+            System.err.println("[SpiderHost] 对话框关闭事件失败: " + t);
           }
-        } catch (Throwable t) {
-          System.err.println("[SpiderHost] 对话框关闭事件失败: " + t);
         }
       }
     });
@@ -415,6 +461,16 @@ public class SpiderHost {
         }
       });
 
+  /** Keeps one scanned spider instance on one worker while episodes switch. */
+  private static final java.util.concurrent.ExecutorService PLAYBACK_WORKER =
+      java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+          Thread th = new Thread(r, "misatv-playback-call");
+          th.setDaemon(true);
+          return th;
+        }
+      });
+
   /** 单行信封（多线程并发写同一 stdout → 必须同步，避免两行交错成半个 JSON） */
   private static void writeEnvelope(PrintStream realOut, com.google.gson.Gson gson, String id, boolean ok, String data) {
     LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
@@ -464,10 +520,98 @@ public class SpiderHost {
       } else if ("dismiss".equals(cmd)) {
         Dialog d = ViewTree.dialog(dlg);
         if (d != null) d.dismiss();
+      } else if ("cancel".equals(cmd)) {
+        Dialog d = ViewTree.dialog(dlg);
+        if (d != null) d.cancel();
       }
     } catch (Throwable t) {
       System.err.println("[SpiderHost] UI 命令处理失败: " + t);
     }
+  }
+
+  private static void handleHoldCommand(String line, com.google.gson.Gson gson) {
+    if (line == null || line.trim().isEmpty()) return;
+    try {
+      com.google.gson.JsonObject cmd = gson.fromJson(line.trim(), com.google.gson.JsonObject.class);
+      if (cmd != null && cmd.has("cmd")) handleUiCommand(cmd);
+    } catch (Throwable ignored) {
+      // Unknown stdin lines are ignored for backward compatibility with the hold protocol.
+    }
+  }
+
+  private static final class PlaybackHoldSession {
+    final Object spider;
+    final String ext;
+
+    PlaybackHoldSession(Object spider, String[] initialArgs) {
+      this.spider = spider;
+      this.ext = initialArgs.length > 0 && initialArgs[0] != null ? initialArgs[0] : "";
+    }
+  }
+
+  private static void handleHoldCommand(
+      String line,
+      com.google.gson.Gson gson,
+      PrintStream realOut,
+      PlaybackHoldSession playback) {
+    if (line == null || line.trim().isEmpty()) return;
+    try {
+      com.google.gson.JsonObject cmd = gson.fromJson(line.trim(), com.google.gson.JsonObject.class);
+      if (cmd == null || !cmd.has("cmd")) return;
+      String name = cmd.get("cmd").getAsString();
+      if (!"playAgain".equals(name) || playback == null) {
+        handleUiCommand(cmd);
+        return;
+      }
+      String id = cmd.has("id") && !cmd.get("id").isJsonNull()
+          ? cmd.get("id").getAsString() : "";
+      com.google.gson.JsonArray args = cmd.has("args") && cmd.get("args").isJsonArray()
+          ? cmd.getAsJsonArray("args") : new com.google.gson.JsonArray();
+      final String[] invocation = new String[args.size() + 1];
+      invocation[0] = playback.ext;
+      for (int i = 0; i < args.size(); i++) {
+        invocation[i + 1] = args.get(i).isJsonNull() ? "" : args.get(i).getAsString();
+      }
+      PLAYBACK_WORKER.execute(() -> {
+        boolean ok = false;
+        String data = "";
+        try {
+          data = dispatchMethod(playback.spider, "playerContent", invocation);
+          ok = true;
+        } catch (Throwable t) {
+          Throwable cause = unwrap(t);
+          data = cause.getClass().getName() + ": " + cause.getMessage();
+          StackTraceElement[] st = cause.getStackTrace();
+          for (int i = 0; i < Math.min(4, st.length); i++) {
+            System.err.println("    at " + st[i]);
+          }
+        }
+        LinkedHashMap<String, Object> event = new LinkedHashMap<String, Object>();
+        event.put("ev", "playResult");
+        event.put("id", id);
+        event.put("ok", ok);
+        event.put("data", data == null ? "" : data);
+        emitEvent(realOut, gson, event);
+      });
+    } catch (Throwable ignored) {
+      // Unknown stdin lines are ignored for backward compatibility with --hold.
+    }
+  }
+
+  private static void readHoldCommands(
+      com.google.gson.Gson gson, PrintStream realOut, PlaybackHoldSession playback) {
+    try {
+      BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
+      String line;
+      while ((line = in.readLine()) != null) {
+        if ("quit".equals(line.trim())) break;
+        handleHoldCommand(line, gson, realOut, playback);
+      }
+    } catch (Throwable t) {
+      System.err.println("[SpiderHost] stdin 命令读取失败: " + t);
+    }
+    // EOF and quit release the cached authenticated spider and its local playback services.
+    System.exit(0);
   }
 
   /**
@@ -1134,6 +1278,13 @@ public class SpiderHost {
    * 写不进去（别的壳、字段被改名）就算了：该方法所有异常静默，绝不影响正常调用。
    */
   private static void skipDriveLoginGuard(Object sp, String flag) {
+    boolean playbackScan = Boolean.getBoolean("misatv.spider.playbackScanDialogs");
+    if (playbackScan && flag != null
+        && flag.matches("(?i).*(夸父|夸克|quark).*") ) {
+      // These lines perform their own scan-state polling. Preserve their route marker so
+      // playerContent can request a QR instead of silently skipping the authorization.
+      return;
+    }
     try {
       // ★ 关键：真实实现（WoGG）与 `Cloud_quark` 在**不同的 ClassLoader** 里 ——
       //   WoGG 来自 converted jar，Cloud_quark 来自 `-Dtvbox.shellShimClasses` 指向的
@@ -1186,7 +1337,11 @@ public class SpiderHost {
         "com.github.catvod.spider.Cloud_baidu",
       };
       String[] fields = {"N", "G4", "N", "N", "N"};
+      boolean ucSmartScan = playbackScan && flag != null
+          && flag.matches("(?i).*(优汐|UC).*智.*");
       for (int i = 0; i < owners.length; i++) {
+        // The UC smart line uses a route change to trigger its second device authorization.
+        if (ucSmartScan && owners[i].endsWith(".Cloud_uc")) continue;
         for (ClassLoader cl : loaders) {
           if (cl == null) continue;
           try {

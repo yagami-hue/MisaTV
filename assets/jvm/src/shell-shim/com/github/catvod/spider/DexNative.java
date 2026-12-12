@@ -180,6 +180,21 @@ public class DexNative {
             log("InitOrigin 加载失败: " + t);
             return;
         }
+        if (Boolean.getBoolean("misatv.spider.persistPreferences")) {
+            try {
+                // QR authorization stores encrypted cookies in SharedPreferences. Install
+                // the source's crypto helper before InitOrigin loads those saved values.
+                java.lang.reflect.Field crypto = io.getField("i");
+                if (crypto.get(null) == null) {
+                    io.getMethod("setClass", Class.class).invoke(null,
+                            Class.forName("com.github.catvod.spider.HideUtils", false, loader));
+                }
+            } catch (NoSuchFieldException | NoSuchMethodException ignored) {
+                // Older InitOrigin versions do not expose this hook.
+            } catch (ReflectiveOperationException e) {
+                log("InitOrigin crypto bridge failed: " + e);
+            }
+        }
         try {
             io.getMethod("init", android.content.Context.class).invoke(null, context);
             log("InitOrigin.init OK");

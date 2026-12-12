@@ -47,21 +47,22 @@ public class Dialog implements DialogInterface {
         return contentView;
     }
 
-    public void show() {
+    public synchronized void show() {
         showing = true;
         UiBridge.dialogShown(this);
     }
 
     public void hide() {}
 
-    public void dismiss() {
+    public synchronized void dismiss() {
         if (!showing) return;
         showing = false;
         UiBridge.dialogDismissed(this);
         if (dismissListener != null) dismissListener.onDismiss(this);
     }
 
-    public void cancel() {
+    public synchronized void cancel() {
+        if (!showing) return;
         if (cancelListener != null) cancelListener.onCancel(this);
         dismiss();
     }

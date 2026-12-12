@@ -8,13 +8,41 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../../app.dart';
 import '../../core/logging/app_log.dart';
+import '../../services/jar_spider_service.dart';
 import '../../services/drive/baidu_session.dart';
 import '../../services/drive/quark_session.dart';
 import '../../services/drive/bili_session.dart';
 import '../../services/drive/pan115_session.dart';
 import '../../services/drive/uc_session.dart';
 import 'drive_cookie_dialog.dart';
+import 'spider_dialog_view.dart';
 import 'uc_tv_login_dialog.dart';
+
+/// Routes source-native Windows playback authorization dialogs through the shared Flutter bridge.
+void installSpiderDriveLogin([GlobalKey<NavigatorState>? navigatorKey]) {
+  setSpiderPlaybackDialogPresenter((event, host, dismissed) async {
+    final navigator = (navigatorKey ?? appNavigatorKey).currentState;
+    if (navigator == null) {
+      await host.cancel(event.id);
+      return;
+    }
+    final route = DialogRoute<void>(
+      context: navigator.context,
+      barrierDismissible: false,
+      builder: (context) => buildSpiderDialogView(
+        event,
+        host,
+        onClose: () => host.cancel(event.id),
+      ),
+    );
+    unawaited(
+      dismissed.then((_) {
+        if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+      }),
+    );
+    await navigator.push(route);
+  });
+}
 
 /// 网盘网页扫码登录：直接加载官方登录页，由网盘页面自己展示二维码
 /// （UC 页面内可切换 UC 扫码 / TV 扫码），登录成功后从 WebView2 读取

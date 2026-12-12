@@ -41,6 +41,16 @@ public final class WindowsCredentialStore {
 
     private WindowsCredentialStore() {}
 
+    /** Protects spider-native SharedPreferences written after a desktop QR authorization. */
+    public static byte[] protectPreferences(byte[] bytes) throws IOException {
+        return transform(bytes, true);
+    }
+
+    /** Restores spider-native SharedPreferences written after a desktop QR authorization. */
+    public static byte[] unprotectPreferences(byte[] bytes) throws IOException {
+        return transform(bytes, false);
+    }
+
     static JSONObject read(String origin) {
         try {
             Path path = fileFor(origin);

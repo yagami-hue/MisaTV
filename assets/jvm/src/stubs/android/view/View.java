@@ -14,7 +14,7 @@ import android.view.ViewTreeObserver;
  * 方法（缩放 / 平移 / 滚动 / 焦点 / 系统 UI / 过度滚动等）。原有方法与字段全部保留，行为不变：
  * 状态袋 + 监听器存储 + {@code performClick} 真实派发。
  */
-public class View {
+public class View implements LegacyViewLayoutParams {
 
     public static final int VISIBLE = 0;
     public static final int INVISIBLE = 4;
@@ -106,7 +106,7 @@ public class View {
     private boolean focusable = false;
     private boolean selected = false;
     private ViewParent parent;
-    private LayoutParams layoutParams;
+    private ViewGroup.LayoutParams layoutParams;
     private final ViewTreeObserver viewTreeObserver = new ViewTreeObserver();
 
     public ViewTreeObserver getViewTreeObserver() {
@@ -287,11 +287,21 @@ public class View {
 
     public void setBackgroundResource(int resid) {}
 
-    public LayoutParams getLayoutParams() {
+    /** Android's descriptor returns ViewGroup.LayoutParams. */
+    public ViewGroup.LayoutParams getLayoutParams() {
         return layoutParams;
     }
 
     public void setLayoutParams(LayoutParams params) {
+        this.layoutParams = params == null
+            ? null
+            : params instanceof ViewGroup.LayoutParams
+                ? (ViewGroup.LayoutParams) params
+                : new ViewGroup.LayoutParams(params);
+    }
+
+    /** Android's descriptor is needed by payloads that pass ViewGroup.LayoutParams directly. */
+    public void setLayoutParams(ViewGroup.LayoutParams params) {
         this.layoutParams = params;
     }
 

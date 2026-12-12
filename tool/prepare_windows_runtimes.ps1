@@ -247,6 +247,15 @@ if ($Force -or -not (Test-Path (Join-Path $NodeDir "node.exe"))) {
 & (Join-Path $NodeDir "node.exe") --version
 if ($LASTEXITCODE -ne 0) { throw "随包 Node.js 冒烟失败" }
 
+# 桌面取流从 exe 旁的 runtime/shims 加载宿主，覆盖运行时缓存中的旧 JAR。
+$ShimDir = Join-Path $Runtime "shims"
+New-Item -ItemType Directory -Force -Path $ShimDir | Out-Null
+foreach ($name in @("spider-host.jar", "stubs.jar", "prefs-shim.jar", "shell-shim.jar")) {
+    $jar = Join-Path $Root "assets/jvm/$name"
+    if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { throw "缺少 JVM 兼容层：$jar" }
+    Copy-Item -LiteralPath $jar -Destination $ShimDir -Force
+}
+
 # ------------------------------------------------------------------ 清单
 $count = 0; $bytes = 0
 Get-ChildItem -Path $Runtime -Recurse -File | ForEach-Object { $count++; $bytes += $_.Length }

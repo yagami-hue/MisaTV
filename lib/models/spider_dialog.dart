@@ -91,6 +91,7 @@ class SpiderDialogEvent {
     this.cancelable = true,
     this.buttons = const [],
     this.tree,
+    this.image = '',
   });
 
   final String id;
@@ -99,6 +100,9 @@ class SpiderDialogEvent {
   final bool cancelable;
   final List<SpiderDialogButton> buttons;
   final SpiderDialogNode? tree;
+
+  /// Embedded QR bitmap, base64 PNG when the original dialog contains an ImageView.
+  final String image;
 
   factory SpiderDialogEvent.fromJson(Map<String, dynamic> json) {
     final rawButtons = json['buttons'];
@@ -118,6 +122,7 @@ class SpiderDialogEvent {
       tree: rawTree is Map
           ? SpiderDialogNode.fromJson(Map<String, dynamic>.from(rawTree))
           : null,
+      image: (json['image'] ?? '').toString(),
     );
   }
 }
@@ -133,4 +138,7 @@ abstract class SpiderDialogHost {
   Future<void> button(int which);
 
   Future<void> dismiss(String dialogId);
+
+  /// Cancel an Android dialog and notify its OnCancelListener before dismissing it.
+  Future<void> cancel(String dialogId);
 }

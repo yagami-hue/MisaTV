@@ -32,6 +32,7 @@ import 'services/support_dir_migration.dart';
 import 'state/app_state.dart';
 import 'ui/pages/live_player_page.dart';
 import 'ui/pages/player_page.dart';
+import 'ui/widgets/drive_web_login_dialog.dart';
 
 /// 独立播放器子窗口的完整启动流程。
 ///
@@ -205,10 +206,12 @@ class _StandalonePlayerApp extends StatefulWidget {
 class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
     with WindowListener {
   bool _closing = false;
+  final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
+    if (Platform.isWindows) installSpiderDriveLogin(_navigatorKey);
     windowManager.addListener(this);
   }
 
@@ -244,6 +247,7 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
     return AnimatedBuilder(
       animation: state,
       builder: (context, _) => MaterialApp(
+        navigatorKey: _navigatorKey,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.build(state.accentColor, Brightness.light),
         darkTheme: AppTheme.build(state.accentColor, Brightness.dark),
