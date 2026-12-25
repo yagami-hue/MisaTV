@@ -67,6 +67,11 @@ app.*.map.json
 # Local scratch / editor directories
 /.trae-html-share-packages/
 /.screenshots/
+/.linux-debs/
+/.linux-deps/
+/.linux-bin/
+/.debpkg/
+/dist/
 
 # Third-party binaries that are NOT redistributed with the source; see README "运行前准备"
 /assets/aria2/aria2c.exe
@@ -83,6 +88,8 @@ app.*.map.json
 /runtime/
 /.rtcache/
 /.cmsg.txt
+/.flutter-sdk/
+/linux/flutter/generated_config.cmake
 
 # ADR 003：安卓 curl 运行时资产由 tool/prepare_android_curl.py 构建期生成，
 # 仅保留目录占位；cacert.pem / 许可证 / manifest.json 不入库。

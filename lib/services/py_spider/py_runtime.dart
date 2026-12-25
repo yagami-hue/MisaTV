@@ -32,7 +32,8 @@ class PyRuntime {
   PyRuntime._();
   static final instance = PyRuntime._();
 
-  static String get version => Platform.isMacOS ? '3.11.18' : '3.11.6';
+  static String get version =>
+      Platform.isMacOS || Platform.isLinux ? '3.11.18' : '3.11.6';
 
   static String get executableRelativePath =>
       Platform.isWindows ? 'python.exe' : p.join('bin', 'python');
@@ -43,20 +44,32 @@ class PyRuntime {
 
   /// runner.py / base/spider.py 的资源版本：升级后强制重写旧运行时里的这两个文件。
   static const assetsVersion = 9;
-  static List<String> get _embedUrls => Platform.isMacOS
-      ? const [
-          'https://github.com/astral-sh/python-build-standalone/releases/download/'
-              '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
-          'https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download/'
-              '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
-        ]
-      : [
-          'https://mirrors.huaweicloud.com/python/$version/python-$version-embed-amd64.zip',
-          'https://mirrors.aliyun.com/python-release/windows/python-$version-embed-amd64.zip',
-          'https://registry.npmmirror.com/-/binary/python/$version/python-$version-embed-amd64.zip',
-          'https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip',
-          'https://mirrors.tuna.tsinghua.edu.cn/python/$version/python-$version-embed-amd64.zip',
-        ];
+  static List<String> get _embedUrls {
+    if (Platform.isMacOS) {
+      return const [
+        'https://github.com/astral-sh/python-build-standalone/releases/download/'
+            '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
+        'https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download/'
+            '20261124/cpython-3.11.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz',
+      ];
+    }
+    if (Platform.isLinux) {
+      return const [
+        'https://github.com/astral-sh/python-build-standalone/releases/download/'
+            '20261124/cpython-3.11.18%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz',
+        'https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download/'
+            '20261124/cpython-3.11.18%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz',
+      ];
+    }
+    return [
+      'https://mirrors.huaweicloud.com/python/$version/python-$version-embed-amd64.zip',
+      'https://mirrors.aliyun.com/python-release/windows/python-$version-embed-amd64.zip',
+      'https://registry.npmmirror.com/-/binary/python/$version/python-$version-embed-amd64.zip',
+      'https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip',
+      'https://mirrors.tuna.tsinghua.edu.cn/python/$version/python-$version-embed-amd64.zip',
+    ];
+  }
+
   static const _simpleBases = <String>[
     'https://mirrors.aliyun.com/pypi/simple/',
     'https://mirrors.huaweicloud.com/repository/pypi/simple/',
@@ -77,6 +90,8 @@ class PyRuntime {
     ], true),
     _WheelSpec('idna', 'idna', ['py3-none-any'], true),
     _WheelSpec('lxml', 'lxml', [
+      'cp311-cp311-manylinux_2_17_x86_64',
+      'cp311-cp311-manylinux2014_x86_64',
       'cp311-cp311-win_amd64',
       'cp311-cp311-macosx_11_0_arm64',
       'cp311-cp311-macosx_10_9_universal2',
@@ -84,6 +99,10 @@ class PyRuntime {
     _WheelSpec('beautifulsoup4', 'bs4', ['py3-none-any'], false),
     _WheelSpec('soupsieve', 'soupsieve', ['py3-none-any'], false),
     _WheelSpec('pycryptodome', 'Crypto', [
+      'cp311-cp311-manylinux_2_17_x86_64',
+      'cp311-cp311-manylinux2014_x86_64',
+      'cp35-abi3-manylinux_2_17_x86_64',
+      'cp35-abi3-manylinux2014_x86_64',
       'cp311-cp311-win_amd64',
       'cp35-abi3-win_amd64',
       'cp311-cp311-macosx_11_0_arm64',
@@ -297,7 +316,8 @@ class PyRuntime {
       final tmp = File(
         p.join(
           dir.parent.path,
-          'python-embed-${DateTime.now().millisecondsSinceEpoch}.zip',
+          'python-embed-${DateTime.now().millisecondsSinceEpoch}.'
+          '${Platform.isWindows ? 'zip' : 'tar.gz'}',
         ),
       );
       try {
@@ -313,7 +333,7 @@ class PyRuntime {
         if (size < 1024 * 1024) throw StateError('下载内容过小（$size 字节）');
         _setProgress('解压 Python 运行时…', 0.58);
         try {
-          if (Platform.isMacOS) {
+          if (Platform.isMacOS || Platform.isLinux) {
             await extractTarGzArchive(tmp.path, dir.path);
           } else {
             await extractZipArchive(tmp.path, dir.path);
@@ -515,6 +535,9 @@ class PyRuntime {
       return !name.contains('win_') &&
           !name.contains('manylinux') &&
           !name.contains('musllinux');
+    }
+    if (Platform.isLinux) {
+      return !name.contains('win_') && !name.contains('macosx');
     }
     return true;
   }

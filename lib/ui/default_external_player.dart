@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../core/logging/app_log.dart';
 import '../../core/logging/log_redact.dart';
 import '../../models/site_config.dart';
@@ -130,6 +132,23 @@ class DefaultExternalPlayer {
     if (!(isAlive?.call() ?? true)) return false;
     try {
       if (isMpv) {
+        if (Platform.isLinux) {
+          final ok = launchExternalPlayer(
+            '/usr/bin/mpv',
+            playlist ?? source.url,
+            extraArgs: playlist == null
+                ? externalSeekArgs('mpv', seconds)
+                : const [],
+            onLaunchError: (e) => onMessage?.call('mpv 启动失败：$e'),
+          );
+          if (!ok) {
+            AppLog.w('external', 'Linux mpv 启动失败，回退内置播放器');
+            onMessage?.call('mpv 启动失败，已改用内置播放器');
+            return false;
+          }
+          AppLog.i('external', 'Linux mpv 已拉起（VAAPI 硬解）');
+          return true;
+        }
         final exe = await MpvExtension.instance.executablePath;
         AppLog.i('external', 'MPV 可执行文件=$exe');
         if (exe.isEmpty) {

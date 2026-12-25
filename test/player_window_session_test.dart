@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kniephos/core/platform/player_window.dart';
 import 'package:kniephos/models/live.dart';
 import 'package:kniephos/models/site_config.dart';
 import 'package:kniephos/models/vod.dart';
@@ -7,6 +10,12 @@ import 'package:kniephos/services/live/epg.dart';
 import 'package:kniephos/services/player/player_window_session.dart';
 
 void main() {
+  test('Windows 与 Linux 桌面端支持独立播放器窗口', () {
+    if (Platform.isWindows || Platform.isLinux) {
+      expect(supportsStandalonePlayerWindow, isTrue);
+    }
+  });
+
   test('点播独立窗口载荷往返保留详情、线路、选集与首播地址', () {
     const detail = VodDetail(
       id: 'v1',

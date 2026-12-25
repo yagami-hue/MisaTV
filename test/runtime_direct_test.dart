@@ -34,8 +34,19 @@ void main() {
     return f;
   }
 
+  void makeFakeJava(File file) {
+    if (Platform.isWindows) {
+      file.writeAsStringSync('@echo off\necho openjdk version "17.0.0" 1>&2\n');
+      return;
+    }
+    file.writeAsStringSync(
+      '#!/bin/sh\necho \'openjdk version "17.0.0"\' >&2\n',
+    );
+    Process.runSync('chmod', ['+x', file.path]);
+  }
+
   void makeRuntime() {
-    put(p.join('runtime', 'jre', JvmRuntime.javaRelativePath));
+    makeFakeJava(put(p.join('runtime', 'jre', JvmRuntime.javaRelativePath)));
     put('runtime/d2j/dex-tools-v2.4.jar');
     for (final name in _libNames) {
       put('runtime/libs/$name', 'y' * 2048);
@@ -85,9 +96,9 @@ void main() {
 
   test('JVM 直连随包根目录，准备后清理 userdata 副本且不误删安装目录', () async {
     final copy = Directory(p.join(support.path, 'jvm', JvmRuntime.version));
-    File(p.join(copy.path, 'jre', JvmRuntime.javaRelativePath))
-      ..parent.createSync(recursive: true)
-      ..writeAsStringSync('old');
+    final oldJava = File(p.join(copy.path, 'jre', JvmRuntime.javaRelativePath))
+      ..parent.createSync(recursive: true);
+    makeFakeJava(oldJava);
     final sibling = Directory(p.join(install.path, 'userdata'))
       ..createSync(recursive: true);
     put('keep.txt');

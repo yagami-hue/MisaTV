@@ -39,6 +39,27 @@ void main() {
     );
   });
 
+  test('Linux 解码器顺序与持久化不影响 Windows 设置', () {
+    expect(LinuxDecoder.automatic.order, isNull);
+    expect(LinuxDecoder.vaapi.order!.first, 'VAAPI');
+    expect(LinuxDecoder.vdpau.order!.first, 'VDPAU');
+    expect(LinuxDecoder.cuda.order!.first, 'CUDA');
+    expect(LinuxDecoder.rkmpp.order, ['rockchip', 'rkmpp', 'FFmpeg', 'dav1d']);
+    expect(LinuxDecoder.v4l2m2m.order, [
+      'V4L2M2M',
+      'FFmpeg:hwcontext=drm',
+      'FFmpeg',
+      'dav1d',
+    ]);
+    expect(LinuxDecoder.software.order, ['FFmpeg', 'dav1d']);
+    final settings = const PlayerSettings().copyWith(
+      windowsRender: const WindowsRender(linuxDecoder: LinuxDecoder.software),
+    );
+    final reloaded = PlayerSettings.fromJson(settings.toJson());
+    expect(reloaded.windowsRender.linuxDecoder, LinuxDecoder.software);
+    expect(reloaded.windowsRender.decoder, WindowsDecoder.automatic);
+  });
+
   test('纹理只限幅，保留比例，原始和未布局窗口不缩放', () {
     expect(TextureLimit.fullHd.constrain(1280, 720), (1280, 720));
     expect(TextureLimit.fullHd.constrain(3840, 2160), (1920, 1080));

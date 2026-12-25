@@ -919,7 +919,11 @@ Future<void> _editAssrtToken(BuildContext context) async {
 
 String _defaultPlayerLabel(AppState app) {
   final id = app.playerSettings.defaultPlayer;
-  if (id == kDefaultPlayerYaozhiMpv) return 'Yaozhi MPV';
+  if (id == kDefaultPlayerYaozhiMpv) {
+    return !kIsWeb && defaultTargetPlatform == TargetPlatform.linux
+        ? '系统 mpv (VAAPI)'
+        : 'Yaozhi MPV';
+  }
   final path = app.playerSettings.defaultCustomPlayerPathValue;
   if (path.isNotEmpty) {
     for (final entry in app.playerSettings.externalPlayers) {
@@ -935,7 +939,18 @@ String _defaultPlayerLabel(AppState app) {
 }
 
 Future<void> _pickDefaultPlayer(BuildContext context, AppState app) async {
-  final mpvInstalled = await MpvExtension.instance.isInstalled;
+  final isLinux = !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+  final detected = isLinux ? detectExternalPlayers() : const <ExternalPlayer>[];
+  final mpvInstalled = isLinux
+      ? detected.any((p) => p.id == 'mpv')
+      : await MpvExtension.instance.isInstalled;
+  final seen = <String>{
+    for (final entry in app.playerSettings.externalPlayers)
+      entry.path.trim().toLowerCase(),
+  };
+  final extraDetected = detected
+      .where((p) => seen.add(p.path.trim().toLowerCase()))
+      .toList();
   if (!context.mounted) return;
   final current = app.playerSettings.defaultPlayer;
   final picked = await showDialog<String>(
@@ -958,13 +973,27 @@ Future<void> _pickDefaultPlayer(BuildContext context, AppState app) async {
               ),
               _DefaultPlayerTile(
                 icon: Icons.play_circle_outline_rounded,
-                title: 'Yaozhi MPV',
-                subtitle: mpvInstalled
-                    ? '已安装 · 独立 MPV 窗口'
-                    : '未安装 · 播放时会回退到内置播放器',
+                title: isLinux ? '系统 mpv (VAAPI)' : 'Yaozhi MPV',
+                subtitle: isLinux
+                    ? (mpvInstalled
+                          ? '已安装 · 独立窗口，VAAPI 硬解直出，最流畅'
+                          : '未安装 · 播放时会回退到内置播放器')
+                    : (mpvInstalled ? '已安装 · 独立 MPV 窗口' : '未安装 · 播放时会回退到内置播放器'),
                 selected: current == kDefaultPlayerYaozhiMpv,
                 onTap: () => Navigator.of(ctx).pop(kDefaultPlayerYaozhiMpv),
               ),
+              for (final entry in extraDetected)
+                _DefaultPlayerTile(
+                  icon: Icons.open_in_new_rounded,
+                  title: entry.name.trim().isEmpty
+                      ? externalPlayerDisplayName(entry.path)
+                      : entry.name.trim(),
+                  subtitle: '${entry.path} · 自动探测',
+                  selected: current == defaultCustomPlayerId(entry.path),
+                  enabled: externalPlayerExists(entry.path),
+                  onTap: () =>
+                      Navigator.of(ctx).pop(defaultCustomPlayerId(entry.path)),
+                ),
               for (final entry in app.playerSettings.externalPlayers)
                 _DefaultPlayerTile(
                   icon: Icons.open_in_new_rounded,
@@ -979,7 +1008,8 @@ Future<void> _pickDefaultPlayer(BuildContext context, AppState app) async {
                   onTap: () =>
                       Navigator.of(ctx).pop(defaultCustomPlayerId(entry.path)),
                 ),
-              if (app.playerSettings.externalPlayers.isEmpty)
+              if (app.playerSettings.externalPlayers.isEmpty &&
+                  extraDetected.isEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(

@@ -81,6 +81,11 @@ List<ExternalPlayer> playerCandidates(Map<String, String> env) {
   add('mpc-hc', 'MPC-HC', '$pf\\K-Lite Codec Pack\\MPC-HC64\\mpc-hc64.exe');
   add('mpc-hc', 'MPC-HC', '$pf\\MPC-HC\\mpc-hc64.exe');
   add('mpc-hc', 'MPC-HC', '$pf86\\K-Lite Codec Pack\\MPC-HC64\\mpc-hc64.exe');
+  if (Platform.isLinux) {
+    add('mpv', 'mpv (VAAPI)', '/usr/bin/mpv');
+    add('mpv', 'mpv', '/usr/local/bin/mpv');
+    add('vlc', 'VLC', '/usr/bin/vlc');
+  }
   return out;
 }
 
@@ -106,11 +111,11 @@ List<ExternalPlayer> pickPlayers(
 /// 运行时探测；用户手动添加的播放器排在自动探测结果前面。
 ///
 /// [custom] 只要求可执行文件路径（无需注册或安装记录）；同路径只保留第一个。
-/// 非 Windows 返回空。
+/// Windows / Linux 桌面自动探测；其余平台返回空。
 List<ExternalPlayer> detectExternalPlayers({
   List<ExternalPlayer> custom = const [],
 }) {
-  if (!Platform.isWindows) return const [];
+  if (!Platform.isWindows && !Platform.isLinux) return const [];
   final merged = <ExternalPlayer>[];
   final seen = <String>{};
   for (final player in custom) {
@@ -180,19 +185,32 @@ bool launchExternalPlayer(
     'external',
     '启动外部播放器 path=$path args=${[...extraArgs, url].join(' ')}',
   );
-  if (!Platform.isWindows) {
-    AppLog.w('external', '非 Windows 平台，不支持外部播放器');
+  if (!Platform.isWindows && !Platform.isLinux) {
+    AppLog.w('external', '当前平台不支持外部播放器');
     return false;
   }
   if (!externalPlayerExists(path)) {
     AppLog.w('external', '播放器文件不存在：$path');
     return false;
   }
+  // Linux 上 mpv 直接走 VAAPI 输出到自己的 GPU 窗口，绕开 Flutter 合成。
+  final args = <String>[
+    if (Platform.isLinux && externalPlayerKind(path) == 'mpv') ...[
+      '--hwdec=vaapi',
+      '--vo=gpu',
+    ],
+    ...extraArgs,
+    url,
+  ];
+  AppLog.i('external', '最终启动参数=${args.join(' ')}');
   try {
-    Process.start(path, [
-      ...extraArgs,
-      url,
-    ], mode: ProcessStartMode.detached).then(
+    Process.start(
+      path,
+      args,
+      mode: Platform.isLinux
+          ? ProcessStartMode.normal
+          : ProcessStartMode.detached,
+    ).then(
       (_) {},
       onError: (Object e) {
         // 以前这里把错误整个吞掉，函数还会返回 true —— UI 认为成功、不回退、

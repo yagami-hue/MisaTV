@@ -154,8 +154,8 @@ class ArmBridgeRuntime {
   }
 
   Future<Directory> _install() async {
-    if (!Platform.isWindows && !Platform.isMacOS) {
-      throw StateError('加固壳支持目前仅支持 Windows 与 macOS');
+    if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) {
+      throw StateError('加固壳支持目前仅支持 Windows、macOS 与 Linux');
     }
     // 桥本体随 JVM 运行时安装写入 shims；没有它 ARM 运行期没有意义。
     await JvmRuntime.instance.ensureInstalled();

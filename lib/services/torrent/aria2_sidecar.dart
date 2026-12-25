@@ -132,7 +132,7 @@ class Aria2Sidecar {
   /// 会话目录（所有 BT 会话共用；按 infoHash 分子目录由 aria2 按种子名自动创建）。
   final String dir;
   final Directory _aria2Dir;
-  final String _exe;
+  String _exe;
   final void Function(String message) _log;
 
   Process? _proc;
@@ -145,17 +145,38 @@ class Aria2Sidecar {
 
   /// 引擎文件是否就位（缺文件时上层给「未内置 BT 引擎」的人话提示，而不是空等超时）。
   Future<bool> available() async {
-    if (!Platform.isWindows && !Platform.isMacOS) return false;
+    if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) {
+      return false;
+    }
     try {
       if (File(_exe).existsSync()) return true;
-      if (Platform.isMacOS) {
-        return BundledRuntime.seed('aria2', _aria2Dir) &&
-            File(_exe).existsSync();
+      if (Platform.isMacOS || Platform.isLinux) {
+        if (BundledRuntime.seed('aria2', _aria2Dir) &&
+            File(_exe).existsSync()) {
+          return true;
+        }
+        if (Platform.isLinux) {
+          final system = _findSystemAria2();
+          if (system != null) {
+            _exe = system;
+            return true;
+          }
+        }
+        return false;
       }
       return await _extract();
     } catch (_) {
       return false;
     }
+  }
+
+  String? _findSystemAria2() {
+    for (final dir in Platform.environment['PATH']?.split(':') ?? const []) {
+      if (dir.isEmpty) continue;
+      final candidate = p.join(dir, 'aria2c');
+      if (File(candidate).existsSync()) return candidate;
+    }
+    return null;
   }
 
   /// 把 Windows 专用 aria2c.exe 释放到应用数据目录（只在缺失时写；资产是只读的）。

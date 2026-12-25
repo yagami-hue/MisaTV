@@ -231,10 +231,10 @@ Windows 发行版会随包准备 JRE、dex2jar、Python、Node.js 和加固壳�
 
 ## 开发与构建
 
-MisaTV 是 [Win-box](https://github.com/yagami-hue/Win-box) 的 Flutter 重写版，原名 Kniephos。代码结构和开发约定见 [开发文档](docs/DEVELOPMENT.md)。Windows 构建和 CI 验证使用 Flutter 3.50.3（Dart 3.14.3），Android、TV 和 macOS 构建仍使用 Flutter 3.47.9。
+MisaTV 是 [Win-box](https://github.com/yagami-hue/Win-box) 的 Flutter 重写版，原名 Kniephos。代码结构和开发约定见 [开发文档](docs/DEVELOPMENT.md)。Windows、Linux 从源码构建使用 Flutter 3.50.3（Dart 3.14.3），Android、TV 和 macOS 构建仍使用 Flutter 3.47.9。
 
 <details>
-<summary>从源码运行 · Windows、macOS、Android、TV、Web</summary>
+<summary>从源码运行 · Windows、macOS、Linux、Android、TV、Web</summary>
 
 ```bash
 flutter pub get
@@ -268,6 +268,18 @@ flutter build macos --release
 ```
 
 macOS 正式 CI 当前构建并压缩 `.app`，尚未接入上述运行时准备及复制流程。参见 [macOS CI](.github/workflows/build-macos.yml)。
+
+**Linux x64**（GTK3、X11/Xi、libass 等开发库）
+
+```bash
+# 系统开发库：clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev libx11-dev libxi-dev libass-dev
+flutter run -d linux
+# 如需完整随包运行时（JRE、Python、Node、unidbg，可选 aria2c），执行
+./tool/prepare_linux_runtimes.sh
+flutter build linux --release
+```
+
+Linux 启动时会根据 `Xft.dpi` 自动设置 `GDK_SCALE`（144 DPI 及以上按 2 倍，288 DPI 及以上按 3 倍）。需要手动覆盖时设置 `MISA_UI_SCALE=1`、`2` 或 `3`。内置 MDK 播放器默认硬解优先（VAAPI / CUDA / VDPAU），可在「设置 → 视频渲染」手动选择解码器；也支持「内置播放器独立窗口」，关闭播放窗口不会退出主程序。JAR / DEX 源在没有随包 JRE 时会优先复用系统 Java 17+（`JAVA_HOME` 或 PATH），只准备 dex2jar 与宿主库，不会重复下载 JRE。运行时准备脚本产出 `runtime/`，构建时会被复制到 `build/linux/x64/release/bundle/runtime/`。需要生成 deb 包时执行 `./tool/package_linux_deb.sh`，产物位于 `dist/misatv_<版本>_amd64.deb`。Linux 已从源码支持，但目前没有官方二进制发布或 CI 工作流。
 
 Android 两个版本都需要在 Android SDK 中安装 NDK 28.2.13676358 和 CMake 3.22.1。请按目标架构准备 curl，再构建对应的 APK。
 
@@ -318,7 +330,7 @@ flutter build web
 | `assets/aria2/aria2c.exe` | Windows 磁力 / BT 需要该引擎或系统 PATH 中的 aria2c。详见 [aria2 说明](assets/aria2/README.md)。 |
 | `assets/jvm/shell-real/*.jar` | 特定加固壳源的 Java 快路径实现。缺失时可尝试原生解包路径。详见 [JAR 说明](assets/jvm/shell-real/README.md)。 |
 
-macOS 的 aria2 及相关动态库通过目标平台的运行时脚本准备。普通影视播放和订阅功能由实际导入的源及平台支持情况决定。
+macOS 与 Linux 的 aria2 通过目标平台的运行时脚本准备（Linux 也可直接使用系统 PATH 中的 `aria2c`）。普通影视播放和订阅功能由实际导入的源及平台支持情况决定。
 
 ### 目录结构
 
@@ -334,6 +346,7 @@ assets/        JS、Python、JVM 桥接资源、字体、图标和手机协助�
 android/       Android 全功能版及 TV 变体
 windows/       Windows runner 与原生桥接
 macos/         macOS runner
+linux/         Linux runner
 tool/          运行时准备、TV 资源裁剪、图标生成与发布辅助
 test/          单元、组件、集成回归及合成样本
 docs/          开发约定、文档及界面截图
@@ -347,6 +360,7 @@ docs/          开发约定、文档及界面截图
 | --- | --- |
 | Windows x64 | JRE 17、dex2jar、Maven 宿主库、Python 3.11、Node.js 22、unidbg；aria2c 为可选组件。 |
 | macOS arm64 | 已提供 JRE、Python、Node.js、dex2jar、unidbg、aria2 等准备脚本和加载路径，正式包目前尚无完整随包运行时。 |
+| Linux x64 | 已提供 Flutter runner 与 JRE、Python、Node.js、dex2jar、unidbg、aria2 准备脚本；当前无官方二进制包。 |
 | Android 全功能 arm64 | Chaquopy Python 3.12、ART / DexClassLoader、QuickJS、Node arm64 运行时。 |
 | Android TV arm64 | Chaquopy Python 3.12、ART / DexClassLoader、QuickJS；精简版裁剪 Node 猫源运行时、桌面 JRE、aria2 等资源。 |
 | Web | 浏览器预览，原生蜘蛛及桌面运行时不可用。 |

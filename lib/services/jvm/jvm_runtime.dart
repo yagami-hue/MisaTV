@@ -22,10 +22,11 @@ class JvmProgress {
   final double? value;
 }
 
-/// Windows / macOS 发布包内置的 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
+/// 桌面端 JVM 运行时（JAR / DEX 蜘蛛源依赖）。
 ///
 /// 随包包含 JRE 17、dex2jar 2.4 与 Maven 宿主库；安装目录可写时直连随包目录，
-/// 只读安装目录 / macOS 才复制到用户目录。
+/// 只读安装目录 / macOS 才复制到用户目录。Linux 上若没有随包 JRE，会优先复用
+/// 系统 Java 17+，只准备 dex2jar 与宿主库，不重复下载 JRE。
 /// 下载逻辑只保留给损坏包或旧版本安装，正常发布包不会访问网络。
 /// Android 兼容层（stubs / shims，约 300 KB）随应用内置。
 ///
@@ -34,10 +35,84 @@ class JvmRuntime {
   JvmRuntime._();
   static final instance = JvmRuntime._();
 
-  static String get version => Platform.isMacOS ? '17.0.21.1' : '17.0.20.1';
+  static String get version =>
+      Platform.isMacOS || Platform.isLinux ? '17.0.21.1' : '17.0.20.1';
 
   static String get javaRelativePath =>
       p.join('bin', Platform.isWindows ? 'java.exe' : 'java');
+
+  static String? _systemJava;
+  static bool _systemJavaProbed = false;
+
+  /// Linux 系统 Java 17+：JAVA_HOME → 常见安装路径 → PATH。
+  /// 结果缓存，避免每次可用性检查都起一次 `java -version`。
+  static String? get systemJava {
+    if (!Platform.isLinux) return null;
+    if (!_systemJavaProbed) {
+      _systemJava = _probeSystemJava();
+      _systemJavaProbed = true;
+    }
+    return _systemJava;
+  }
+
+  static String? _probeSystemJava() {
+    final candidates = <String>[];
+    final javaHome = Platform.environment['JAVA_HOME'];
+    if (javaHome != null && javaHome.isNotEmpty) {
+      candidates.add(p.join(javaHome, 'bin', 'java'));
+    }
+    candidates.addAll(const [
+      '/usr/bin/java',
+      '/usr/lib/jvm/default-java/bin/java',
+      '/usr/lib/jvm/java-17-openjdk-amd64/bin/java',
+    ]);
+    for (final dir in Platform.environment['PATH']?.split(':') ?? const []) {
+      if (dir.isNotEmpty) candidates.add(p.join(dir, 'java'));
+    }
+    for (final candidate in candidates) {
+      if (!File(candidate).existsSync()) continue;
+      if (_isJava17OrNewer(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  static bool _isJava17OrNewer(String exe) {
+    try {
+      final result = Process.runSync(exe, const ['-version']);
+      final text = '${result.stdout}\n${result.stderr}';
+      final match = RegExp(r'(?:openjdk|java) version "(\d+)(?:\.(\d+))?')
+          .firstMatch(text);
+      if (match == null) return false;
+      final major = int.tryParse(match.group(1) ?? '') ?? 0;
+      if (major > 1) return major >= 17;
+      return (int.tryParse(match.group(2) ?? '') ?? 0) >= 17;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 把系统 Java 链接进运行时目录，让后续 d2j / shims 路径逻辑保持不变。
+  static void _linkSystemJava(Directory dir, String systemJava) {
+    final target = File(p.join(dir.path, 'jre', javaRelativePath));
+    if (target.existsSync()) {
+      final usable = !Platform.isLinux || _isJava17OrNewer(target.path);
+      if (usable) return;
+      try {
+        target.deleteSync();
+      } catch (_) {
+        return;
+      }
+    }
+    target.parent.createSync(recursive: true);
+    try {
+      Link(target.path).createSync(systemJava);
+    } catch (_) {
+      // 某些文件系统不支持符号链接时退化为包装脚本。
+      final quoted = "'${systemJava.replaceAll("'", "'\\''")}'";
+      target.writeAsStringSync('#!/bin/sh\nexec $quoted "\$@"\n');
+      Process.runSync('chmod', ['+x', target.path]);
+    }
+  }
 
   /// JAR / DEX 蜘蛛运行时是否就绪。
   ///
@@ -46,16 +121,20 @@ class JvmRuntime {
   /// 桌面端的「JRE 17 + dex2jar」。只有桌面端才要求 JRE + dex2jar 已安装。
   static Future<bool> jarSpiderReady() async {
     if (Platform.isAndroid) return true;
-    if (Platform.isWindows || Platform.isMacOS) {
+    // Linux 有系统 Java 17+ 就视为 JAR / DEX 可用；dex2jar 与宿主库在首次
+    // 调用时按需准备，不应在导入源阶段误报“缺少运行时”。
+    if (Platform.isLinux && systemJava != null) return true;
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       final jre = BundledRuntime.locate('jre');
       final d2j = BundledRuntime.locate('d2j');
       final libs = BundledRuntime.locate('libs');
-      if (jre != null &&
-          File(p.join(jre.path, javaRelativePath)).existsSync() &&
+      final bundledJava =
+          jre != null && File(p.join(jre.path, javaRelativePath)).existsSync();
+      if ((bundledJava || systemJava != null) &&
           d2j != null &&
           File(p.join(d2j.path, 'dex-tools-v2.4.jar')).existsSync() &&
           libs != null) {
-        // 发布包已带齐运行时；允许 JAR 源先通过可用性筛选，首次调用时再复制。
+        // 发布包已带齐运行时，或 Linux 有系统 Java + 已准备的 dex2jar/宿主库。
         return true;
       }
     }
@@ -64,20 +143,31 @@ class JvmRuntime {
 
   /// JRE 压缩包；解压后取「含 bin/java」的那层目录。
   /// 多个镜像：非 GitHub 镜像保留，GitHub 资产统一走 gh-proxy。
-  static List<String> get _jreUrls => Platform.isMacOS
-      ? const [
-          'https://github.com/adoptium/temurin17-binaries/releases/download/'
-              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
-          'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
-              'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
-        ]
-      : const [
-          'https://mirrors.huaweicloud.com/openjdk/17.0.2/openjdk-17.0.2_windows-x64_bin.zip',
-          'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/'
-              'OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
-          'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
-              'jdk-17.0.20.1%2B1/OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
-        ];
+  static List<String> get _jreUrls {
+    if (Platform.isMacOS) {
+      return const [
+        'https://github.com/adoptium/temurin17-binaries/releases/download/'
+            'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
+        'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
+            'jdk-17.0.21.1%2B2/OpenJDK17U-jre_aarch64_mac_hotspot_17.0.21.1_2.tar.gz',
+      ];
+    }
+    if (Platform.isLinux) {
+      return const [
+        'https://github.com/adoptium/temurin17-binaries/releases/download/'
+            'jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_linux_hotspot_17.0.21.1_2.tar.gz',
+        'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
+            'jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_linux_hotspot_17.0.21.1_2.tar.gz',
+      ];
+    }
+    return const [
+      'https://mirrors.huaweicloud.com/openjdk/17.0.2/openjdk-17.0.2_windows-x64_bin.zip',
+      'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/'
+          'OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
+      'https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/'
+          'jdk-17.0.20.1%2B1/OpenJDK17U-jre_x64_windows_hotspot_17.0.20.1_1.zip',
+    ];
+  }
 
   /// dex2jar 整合包；GitHub 资产统一走 gh-proxy。
   static const _dexToolsUrls = <String>[
@@ -174,8 +264,13 @@ class JvmRuntime {
     final cached = _cachedInstalled;
     if (cached != null) return cached;
     final dir = await _dir();
+    final bundledJava = p.join(dir.path, 'jre', javaRelativePath);
+    final javaReady =
+        (File(bundledJava).existsSync() &&
+            (!Platform.isLinux || _isJava17OrNewer(bundledJava))) ||
+        systemJava != null;
     final ok =
-        File(p.join(dir.path, 'jre', javaRelativePath)).existsSync() &&
+        javaReady &&
         Directory(p.join(dir.path, 'd2j')).existsSync() &&
         Directory(p.join(dir.path, 'libs')).existsSync() &&
         Directory(p.join(dir.path, 'shims')).existsSync();
@@ -189,7 +284,10 @@ class JvmRuntime {
   Future<String> javaExecutable() async {
     final dir = await _dir();
     final exe = File(p.join(dir.path, 'jre', javaRelativePath));
-    return exe.existsSync() ? exe.path : '';
+    if (exe.existsSync() && (!Platform.isLinux || _isJava17OrNewer(exe.path))) {
+      return exe.path;
+    }
+    return systemJava ?? '';
   }
 
   /// 确保内置的 native-bridge.jar 已写入 shims（旧安装目录可能缺少）。
@@ -198,7 +296,7 @@ class JvmRuntime {
 
   /// 内置兼容层版本号：改了 assets/jvm 里的 jar（stubs / shell-shim / SpiderHost…）就 +1。
   /// 已安装目录只有在版本号变化时才整体刷新，避免每次启动都读一遍 5MB 资产。
-  static const _shimsRev = 22;
+  static const _shimsRev = 23;
 
   /// 老安装目录升级：把随包内置的兼容层刷新到当前版本（运行中的 JVM 占用时下次再试）。
   Future<void> ensureShims() async {
@@ -303,6 +401,8 @@ class JvmRuntime {
     _cachedDir = null;
     _cachedInstalled = null;
     _installing = null;
+    _systemJava = null;
+    _systemJavaProbed = false;
   }
 
   /// 直连随包后 userdata 旧副本不再被使用，best-effort 清掉省磁盘。
@@ -318,8 +418,8 @@ class JvmRuntime {
   }
 
   Future<Directory> _install() async {
-    if (!Platform.isWindows && !Platform.isMacOS) {
-      throw StateError('JVM 运行时目前仅支持 Windows 与 macOS');
+    if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) {
+      throw StateError('JVM 运行时目前仅支持 Windows、macOS 与 Linux');
     }
     final dir = await _dir();
     dir.createSync(recursive: true);
@@ -376,6 +476,14 @@ class JvmRuntime {
   }
 
   Future<void> _installJre(Directory dir, HttpClient http) async {
+    if (Platform.isLinux) {
+      final java = systemJava;
+      if (java != null) {
+        _linkSystemJava(dir, java);
+        AppLog.i('jvm', '使用系统 Java：$java，不再下载 JRE');
+        return;
+      }
+    }
     var lastError = '';
     final urls = await _ranked(_jreUrls, '测速选择最快的 JRE 下载线路…', 0);
     for (final url in urls) {
@@ -398,7 +506,7 @@ class JvmRuntime {
         if (stage.existsSync()) stage.deleteSync(recursive: true);
         stage.createSync(recursive: true);
         try {
-          if (Platform.isMacOS) {
+          if (Platform.isMacOS || Platform.isLinux) {
             await extractTarGzArchive(tmp.path, stage.path);
           } else {
             await extractZipArchive(tmp.path, stage.path);

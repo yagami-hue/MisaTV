@@ -155,6 +155,30 @@ String driveShareKey(String provider, String id) {
 }
 
 class JarSpiderService {
+  /// Java `-cp` 的路径分隔符：Windows 用 `;`，Unix（Linux/macOS）用 `:`。
+  static String get _cpSep => Platform.isWindows ? ';' : ':';
+
+  /// 加固壳模拟后端：Windows/macOS 用 dynarmic JIT，Linux x64 用更可移植的 unicorn2。
+  static String get _nativeBackend =>
+      Platform.isLinux ? 'unicorn2' : 'dynarmic';
+
+  /// 从 JVM stderr 中挑出 native 桥/异常关键行，便于定位加固壳兼容问题。
+  static String _nativeBridgeLog(String stderr) {
+    final lines = stderr
+        .split('\n')
+        .where(
+          (line) =>
+              line.contains('[native-bridge]') ||
+              line.contains('[SpiderRunner') ||
+              line.contains('UnsatisfiedLinkError') ||
+              line.contains('Exception') ||
+              line.contains('Error:'),
+        )
+        .take(25)
+        .join('\n');
+    return shorten(lines, 1800);
+  }
+
   JarSpiderService({
     JvmRuntime? runtime,
     this.driveTokens,
@@ -2922,7 +2946,7 @@ class JarSpiderService {
       if (hasInFoni && !hasInReal) preferFoni = true;
     }
     if (preferFoni && foni.existsSync()) {
-      return '${foni.path};${real.path}';
+      return '$foni.path$_cpSep$real.path';
     }
     return real.path;
   }
@@ -3005,7 +3029,7 @@ class JarSpiderService {
         .whereType<File>()
         .where((f) => f.path.toLowerCase().endsWith('.jar'))
         .map((f) => f.path)
-        .join(';');
+        .join(_cpSep);
     if (d2jJars.isEmpty) throw SourceException('dex2jar 工具缺失，请重新安装 JVM 运行时');
 
     final part = File('${target.path}.part');
@@ -3138,7 +3162,7 @@ class JarSpiderService {
         '-XX:TieredStopAtLevel=1',
         '-Dfile.encoding=UTF-8',
         '-cp',
-        '${tool.path};$d2jJars',
+        '$tool.path$_cpSep$d2jJars',
         'com.kniephos.jarfix.BigStrRepair',
         sidecar.path,
         product.path,
@@ -3179,7 +3203,7 @@ class JarSpiderService {
         '-XX:TieredStopAtLevel=1',
         '-Dfile.encoding=UTF-8',
         '-cp',
-        '${bridge.path};$d2jJars',
+        '$bridge.path$_cpSep$d2jJars',
         'com.winbox.nativebridge.DexJarRepair',
         raw.path,
         work.path,
@@ -3624,10 +3648,7 @@ class JarSpiderService {
                   '-XX:TieredStopAtLevel=1',
                   '-Dfile.encoding=UTF-8',
                   '-cp',
-                  [
-                    host.path,
-                    p.join(jvmDir, 'd2j', '*'),
-                  ].join(Platform.isWindows ? ';' : ':'),
+                  [host.path, p.join(jvmDir, 'd2j', '*')].join(_cpSep),
                   'DexArrayCopyRepair',
                   input.path,
                   fixed.path,
@@ -3712,7 +3733,7 @@ class JarSpiderService {
       p.join((await runtime.directory()).path, 'shims', 'proxy-bridge.jar'),
     );
     if (!bridge.existsSync()) return spec;
-    return '${bridge.path};$spec';
+    return '$bridge.path$_cpSep$spec';
   }
 
   /// 载荷快路径要挂的原生桥组件（未安装加固壳支持时 ready=false，保持原行为）。
@@ -3732,7 +3753,7 @@ class JarSpiderService {
         ready: true,
         classpath: [bridge.path, ...await ArmBridgeRuntime.instance.jarPaths()],
         props: [
-          '-Dtvbox.native.backend=dynarmic',
+          '-Dtvbox.native.backend=$_nativeBackend',
           '-Dtvbox.native.work=${p.join(cache, 'native', 'work')}',
           '-Dtvbox.native.patch=${p.join(cache, 'native', 'patch')}',
           '-Dtvbox.d2j.java=$java',
@@ -4691,7 +4712,7 @@ class JarSpiderService {
       if (uniJars.isEmpty) throw SourceException('加固壳支持不完整，请重新安装应用后重试');
       final startedAt = DateTime.now().millisecondsSinceEpoch;
       final nativeProps = [
-        '-Dtvbox.native.backend=dynarmic',
+        '-Dtvbox.native.backend=$_nativeBackend',
         '-Dtvbox.native.work=${p.join((await _cacheDir()).path, 'native', 'work')}',
         '-Dtvbox.native.patch=${p.join((await _cacheDir()).path, 'native', 'patch')}',
         '-Dtvbox.d2j.java=$java',
@@ -4968,7 +4989,7 @@ class JarSpiderService {
       ...extraProps,
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
-      classpath.join(';'),
+      classpath.join(_cpSep),
       'SpiderHost',
       '--hold',
       jar,
@@ -5030,7 +5051,8 @@ class JarSpiderService {
         if (_jvmCrashed(tail)) {
           AppLog.e(
             'jar',
-            '--hold JVM 崩溃 class=$className method=$method ${_crashKind(tail)}',
+            '--hold JVM 崩溃 class=$className method=$method ${_crashKind(tail)}\n'
+                'stderr: ${shorten(tail, 2500)}',
           );
           throw SourceException(
             'JVM 崩溃（${_crashKind(tail)}），该 payload 与本机兼容层不匹配',
@@ -5042,6 +5064,13 @@ class JarSpiderService {
           'jar',
           '--hold 失败 class=$className method=$method: ${shorten(friendly, 300)}',
         );
+        final detail = _nativeBridgeLog(tail);
+        if (detail.isNotEmpty) {
+          AppLog.e(
+            'jar',
+            '--hold stderr 关键行 class=$className method=$method:\n$detail',
+          );
+        }
         throw SourceException(
           friendly == 'JAR 蜘蛛执行失败' || friendly.isEmpty
               ? (described.isEmpty ? '取流进程启动失败' : described)
@@ -5244,7 +5273,7 @@ class JarSpiderService {
             '-Dtvbox.proxy.entry=http://127.0.0.1:$port/proxy',
           ],
           '-cp',
-          classpath.join(';'),
+          classpath.join(_cpSep),
           'SpiderHost',
           '--serve',
           jar,
@@ -5461,7 +5490,7 @@ class JarSpiderService {
       ...extraProps,
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
-      classpath.join(';'),
+      classpath.join(_cpSep),
       useHost ? 'SpiderHost' : 'SpiderRunner',
       jar,
       className,
@@ -5495,7 +5524,8 @@ class JarSpiderService {
         if (_jvmCrashed(result.stderr)) {
           AppLog.e(
             'jar',
-            '一次性进程崩溃 class=$className method=$method ${_crashKind(result.stderr)}',
+            '一次性进程崩溃 class=$className method=$method ${_crashKind(result.stderr)}\n'
+                'stderr: ${shorten(result.stderr, 2500)}',
           );
           throw SourceException(
             'JVM 崩溃（${_crashKind(result.stderr)}），该 payload 与本机兼容层不匹配',
@@ -5506,6 +5536,13 @@ class JarSpiderService {
           'jar',
           '一次性进程失败 class=$className method=$method: ${shorten(message, 300)}',
         );
+        final detail = _nativeBridgeLog(result.stderr);
+        if (detail.isNotEmpty) {
+          AppLog.e(
+            'jar',
+            '一次性进程 stderr 关键行 class=$className method=$method:\n$detail',
+          );
+        }
         throw SourceException(message);
       }
       if (stdoutText.isEmpty) {
@@ -5560,7 +5597,7 @@ class JarSpiderService {
         .whereType<File>()
         .where((f) => f.path.toLowerCase().endsWith('.jar'))
         .map((f) => f.path)
-        .join(';');
+        .join(_cpSep);
   }
 
   Future<_ProcResult> _runProcess(

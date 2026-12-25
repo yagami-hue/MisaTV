@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 class SourceBean {
   const SourceBean({
     required this.key,
@@ -75,7 +77,19 @@ class SourceBean {
   String get unsupportedReason {
     if (isCms || isJsSpider || isPySpider || isKazumi) return '';
     if (type == -1) return '推送源（PUSH）暂不支持';
-    if (isJarSpider) return 'JAR / DEX 源需要 JVM 运行时；Windows 首次调用会自动准备随包组件';
+    if (isJarSpider) {
+      if (kIsWeb) return 'JAR / DEX 源需要桌面或 Android 原生运行时';
+      if (defaultTargetPlatform == TargetPlatform.linux) {
+        return 'JAR / DEX 源需要 JVM 运行时；Linux 会优先使用系统 Java 17+，并自动准备 dex2jar 等组件';
+      }
+      if (defaultTargetPlatform == TargetPlatform.macOS) {
+        return 'JAR / DEX 源需要 JVM 运行时；macOS 需准备随包组件';
+      }
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        return 'JAR / DEX 源需要 Android 原生 ART / DexClassLoader 支持';
+      }
+      return 'JAR / DEX 源需要 JVM 运行时；Windows 首次调用会自动准备随包组件';
+    }
     return '未知源类型，无法使用';
   }
 

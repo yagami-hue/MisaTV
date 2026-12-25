@@ -53,7 +53,9 @@ Future<bool> tryHandleSpiderAction(BuildContext context, VodItem item) async {
   }
 
   // Windows can present JAR configuration dialogs through its JVM bridge.
+  // macOS / Linux use the shared Flutter dialogs instead of the native bridge.
   if (Platform.isMacOS ||
+      Platform.isLinux ||
       (Platform.isWindows &&
           !(site.isJarSpider && isDriveConfigSource(site)))) {
     return false;

@@ -1143,7 +1143,7 @@ class SettingsPageState extends State<SettingsPage> {
                           value: app.showMovieQuotes,
                           onChanged: (value) => app.setShowMovieQuotes(value),
                         ),
-                        // 只有 Windows 能另开窗口；其余平台不给一个按了没反应的开关。
+                        // 只有 Windows / Linux 桌面能另开窗口；其余平台不给一个按了没反应的开关。
                         if (supportsStandalonePlayerWindow)
                           SwitchListTile(
                             contentPadding: EdgeInsets.zero,
@@ -1495,12 +1495,14 @@ class SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 16),
                   if (!kIsWeb &&
-                      defaultTargetPlatform == TargetPlatform.windows) ...[
+                      (defaultTargetPlatform == TargetPlatform.windows ||
+                          defaultTargetPlatform == TargetPlatform.linux)) ...[
                     _Section(
                       title: '视频渲染',
                       icon: Icons.display_settings_rounded,
                       summary: Text(
-                        '${app.playerSettings.windowsRender.decoder.label} · ${app.playerSettings.windowsRender.limit.label}',
+                        '${defaultTargetPlatform == TargetPlatform.linux ? app.playerSettings.windowsRender.linuxDecoder.label : app.playerSettings.windowsRender.decoder.label}'
+                        ' · ${app.playerSettings.windowsRender.limit.label}',
                         style: theme.textTheme.labelSmall,
                       ),
                       child: _WindowsRenderSettings(
@@ -1659,8 +1661,9 @@ class SettingsPageState extends State<SettingsPage> {
                           onTap: () => _pickPlayerFit(context, app),
                         ),
                         if (!kIsWeb &&
-                            defaultTargetPlatform ==
-                                TargetPlatform.windows) ...[
+                            (defaultTargetPlatform == TargetPlatform.windows ||
+                                defaultTargetPlatform ==
+                                    TargetPlatform.linux)) ...[
                           _ActionRow(
                             icon: Icons.play_circle_outline_rounded,
                             title: '默认播放器',
@@ -2692,21 +2695,40 @@ class _WindowsRenderSettings extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('适用于 Windows 内置 MDK 播放器。更改解码或纹理选项后，请重启应用。'),
-        const SizedBox(height: 16),
-        DropdownButtonFormField<WindowsDecoder>(
-          key: ValueKey(value.decoder),
-          initialValue: value.decoder,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: '视频解码器'),
-          items: [
-            for (final item in WindowsDecoder.values)
-              DropdownMenuItem(value: item, child: Text(item.label)),
-          ],
-          onChanged: (v) {
-            if (v != null) update(value.copyWith(decoder: v));
-          },
+        Text(
+          defaultTargetPlatform == TargetPlatform.linux
+              ? '适用于 Linux 内置 MDK 播放器。自动模式优先尝试 VAAPI / CUDA / VDPAU 硬解，不可用时回落软解。更改后请重启应用。'
+              : '适用于 Windows 内置 MDK 播放器。更改解码或纹理选项后，请重启应用。',
         ),
+        const SizedBox(height: 16),
+        if (defaultTargetPlatform == TargetPlatform.linux)
+          DropdownButtonFormField<LinuxDecoder>(
+            key: ValueKey(value.linuxDecoder),
+            initialValue: value.linuxDecoder,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: '视频解码器'),
+            items: [
+              for (final item in LinuxDecoder.values)
+                DropdownMenuItem(value: item, child: Text(item.label)),
+            ],
+            onChanged: (v) {
+              if (v != null) update(value.copyWith(linuxDecoder: v));
+            },
+          )
+        else
+          DropdownButtonFormField<WindowsDecoder>(
+            key: ValueKey(value.decoder),
+            initialValue: value.decoder,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: '视频解码器'),
+            items: [
+              for (final item in WindowsDecoder.values)
+                DropdownMenuItem(value: item, child: Text(item.label)),
+            ],
+            onChanged: (v) {
+              if (v != null) update(value.copyWith(decoder: v));
+            },
+          ),
         const SizedBox(height: 16),
         DropdownButtonFormField<TextureLimit>(
           key: ValueKey(value.limit),

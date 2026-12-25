@@ -1119,6 +1119,6 @@ WebDAV（PROPFIND 解析）、磁力（magnet 解析 / 选片 / piece 位序）�
 - 音频源码直通（SPDIF / HDMI 比特流）与超分辨率未实现：libmdk 没有对应接口，不做假开关。
 - PUSH 源不支持。
 - Web 版仅用于界面预览，播放能力受浏览器编解码与跨域策略限制。
-- Linux 没有 Flutter runner 或发布工作流；更新器只匹配明确标注 Linux 的资产。
+- Linux 已提供 Flutter runner 和本地运行时准备脚本，可从源码构建；官方发布包与 CI 尚未接入，更新器只匹配明确标注 Linux 的资产。
 - macOS 当前只交付 arm64，并由 CI ad-hoc 签名；没有 Developer ID 公证，首次打开可能需要在“隐私与安全性”中允许运行。
 - 端口 9978 被占用时会换端口；壳内生成的地址若硬编码 9978 / `-1`，`SpiderHost` 会统一改写成本 JVM 实际端口。

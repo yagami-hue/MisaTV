@@ -32,6 +32,47 @@ enum WindowsDecoder {
   }
 }
 
+/// Linux 内置 MDK 播放器的解码器选择。
+/// `automatic` 使用 fvp 默认顺序（x86_64 为 VAAPI → CUDA → VDPAU → FFmpeg）。
+enum LinuxDecoder {
+  automatic('自动（硬解优先）'),
+  vaapi('VAAPI 优先'),
+  vdpau('VDPAU 优先'),
+  cuda('CUDA / NVDEC 优先'),
+  rkmpp('Rockchip / rkmpp 优先'),
+  v4l2m2m('V4L2M2M 优先（树莓派）'),
+  software('软件解码');
+
+  const LinuxDecoder(this.label);
+  final String label;
+
+  List<String>? get order {
+    if (this == automatic) return null;
+    if (this == software) return const ['FFmpeg', 'dav1d'];
+    if (this == rkmpp) return const ['rockchip', 'rkmpp', 'FFmpeg', 'dav1d'];
+    if (this == v4l2m2m) {
+      return const ['V4L2M2M', 'FFmpeg:hwcontext=drm', 'FFmpeg', 'dav1d'];
+    }
+    final first = switch (this) {
+      vaapi => 'VAAPI',
+      vdpau => 'VDPAU',
+      _ => 'CUDA',
+    };
+    return [
+      first,
+      for (final name in const [
+        'VAAPI',
+        'CUDA',
+        'VDPAU',
+        'hap',
+        'FFmpeg',
+        'dav1d',
+      ])
+        if (name != first) name,
+    ];
+  }
+}
+
 enum TextureLimit {
   original('原始尺寸', 0),
   window('匹配开播窗口', -1),
@@ -64,22 +105,26 @@ enum TextureLimit {
 class WindowsRender {
   const WindowsRender({
     this.decoder = WindowsDecoder.automatic,
+    this.linuxDecoder = LinuxDecoder.automatic,
     this.limit = TextureLimit.original,
     this.reuse = false,
     this.statistics = true,
   });
   final WindowsDecoder decoder;
+  final LinuxDecoder linuxDecoder;
   final TextureLimit limit;
   final bool reuse;
   final bool statistics;
 
   WindowsRender copyWith({
     WindowsDecoder? decoder,
+    LinuxDecoder? linuxDecoder,
     TextureLimit? limit,
     bool? reuse,
     bool? statistics,
   }) => WindowsRender(
     decoder: decoder ?? this.decoder,
+    linuxDecoder: linuxDecoder ?? this.linuxDecoder,
     limit: limit ?? this.limit,
     reuse: reuse ?? this.reuse,
     statistics: statistics ?? this.statistics,
@@ -92,6 +137,10 @@ class WindowsRender {
         (v) => v.name == raw['decoder'],
         orElse: () => WindowsDecoder.automatic,
       ),
+      linuxDecoder: LinuxDecoder.values.firstWhere(
+        (v) => v.name == raw['linuxDecoder'],
+        orElse: () => LinuxDecoder.automatic,
+      ),
       limit: TextureLimit.values.firstWhere(
         (v) => v.name == raw['limit'],
         orElse: () => TextureLimit.original,
@@ -103,6 +152,7 @@ class WindowsRender {
 
   Map<String, dynamic> toJson() => {
     'decoder': decoder.name,
+    'linuxDecoder': linuxDecoder.name,
     'limit': limit.name,
     'reuse': reuse,
     'statistics': statistics,

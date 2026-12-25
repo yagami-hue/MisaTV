@@ -1,9 +1,10 @@
-/// 随包运行时：Windows 放在 `<exe>/runtime/<name>`，macOS 放在
+/// 随包运行时：Windows / Linux 放在 `<exe>/runtime/<name>`，macOS 放在
 /// `<app>/Contents/Resources/runtime/<name>`。
 ///
-/// Windows 安装目录可写时直连随包目录（[directMode]），不再往 userdata 复制整份
-/// 副本；只读安装目录与 macOS 仍走复制：运行时要往自己目录写 shims、版本标记和
-/// 缓存，而 macOS 往签名过的 .app 包内写文件会破坏签名。随包缺失才回落下载逻辑。
+/// Windows / Linux 安装目录可写时直连随包目录（[directMode]），不再往 userdata
+/// 复制整份副本；只读安装目录与 macOS 仍走复制：运行时要往自己目录写 shims、
+/// 版本标记和缓存，而 macOS 往签名过的 .app 包内写文件会破坏签名。随包缺失
+/// 才回落下载逻辑。
 library;
 
 import 'dart:io';
@@ -27,7 +28,10 @@ class BundledRuntime {
   /// 随包根目录（`runtime/` 或 `Contents/Resources/runtime/`）；不存在返回 null。
   static Directory? root({String? exeDir}) {
     final injected = exeDir ?? debugExeDir;
-    if (!Platform.isWindows && !Platform.isMacOS && injected == null) {
+    if (!Platform.isWindows &&
+        !Platform.isMacOS &&
+        !Platform.isLinux &&
+        injected == null) {
       return null;
     }
     try {
@@ -55,13 +59,14 @@ class BundledRuntime {
   }
 
   /// 安装目录可写时直连随包运行时，省掉 userdata 里整份副本。
-  /// 仅 Windows：macOS 往 .app 包内写 shims / runner 会破坏代码签名。
+  /// Windows / Linux 可写安装目录允许直连；macOS 往 .app 包内写 shims / runner
+  /// 会破坏代码签名，因此始终走 userdata 副本。
   static bool get directMode {
     final cached = _directCache;
     if (cached != null) return cached;
     final exeDir = debugExeDir;
     var ok = false;
-    if (Platform.isWindows || exeDir != null) {
+    if (Platform.isWindows || Platform.isLinux || exeDir != null) {
       final base = root(exeDir: exeDir);
       if (base != null) ok = debugWritable ?? _probeWritable(base);
     }

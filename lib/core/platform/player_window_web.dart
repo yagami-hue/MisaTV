@@ -3,6 +3,8 @@ import '../../services/player/player_window_session.dart';
 /// Web 版不能创建独立播放器窗口。
 bool get supportsStandalonePlayerWindow => false;
 
+void setStandalonePlayerWindowPayloadPath(String path) {}
+
 Future<String?> standalonePlayerWindowArgument() async => null;
 
 Future<bool> openStandalonePlayerWindow({

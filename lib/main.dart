@@ -88,6 +88,13 @@ Future<void> _bootstrap(
   // 重跑同一入口；参数里是带 `misa-player:` 前缀的载荷路径，两条入口都要先解前缀，
   // 否则子窗口会读一个不存在的文件、直接落到「播放会话已失效」。
   if (!kIsWeb) {
+    // Linux 独立播放器是单独进程，通过 --misa-player-window <payload> 启动，
+    // 彻底避开同进程多 Flutter 引擎的 GL/Impeller 冲突。
+    final flagIndex = args.indexOf('--misa-player-window');
+    if (flagIndex >= 0 && args.length > flagIndex + 1) {
+      await runStandalonePlayerWindow(args[flagIndex + 1]);
+      return;
+    }
     final rawArgument = args.length >= 3 && args.first == 'multi_window'
         ? args[2]
         : await standalonePlayerWindowArgument();
