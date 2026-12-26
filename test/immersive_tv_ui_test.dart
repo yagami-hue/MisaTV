@@ -30,6 +30,7 @@ import 'package:kniephos/services/py_spider_service.dart';
 import 'package:kniephos/services/search_service.dart';
 import 'package:kniephos/services/source_service.dart';
 import 'package:kniephos/state/app_state.dart';
+import 'package:kniephos/ui/immersive/immersive_category_page.dart';
 import 'package:kniephos/ui/immersive/immersive_metrics.dart';
 import 'package:kniephos/ui/immersive/immersive_shell.dart';
 import 'package:kniephos/ui/immersive/immersive_search_page.dart';
@@ -90,6 +91,21 @@ class _UiSourceService extends SourceService {
       for (var i = 1; i <= 8; i++)
         VodItem(id: 'vod-$i', name: '样片$i', sourceKey: site.key),
     ],
+  );
+
+  @override
+  Future<CmsResult> category(
+    SourceBean site,
+    String tid,
+    String pg,
+    Map<String, String> filters,
+  ) async => CmsResult(
+    items: [
+      for (var i = 0; i < 10; i++)
+        VodItem(id: 'movie-$i', name: '海报$i', sourceKey: site.key),
+    ],
+    page: 1,
+    pagecount: 2,
   );
 
   @override
@@ -586,6 +602,128 @@ void main() {
       skip: kMisaTv,
     );
   }
+
+  testWidgets(
+    'TV #115 四列选剧网格换行后按右键仍移到同排第三项',
+    (tester) async {
+      await _surface(tester, const Size(960, 540));
+      tester.view.devicePixelRatio = 4;
+      tester.view.physicalSize = const Size(3840, 2160);
+      await tester.pumpWidget(
+        _wrap(
+          await _app(),
+          const ImmersiveCategoryPage(
+            site: _site,
+            sortClass: SortClass(id: '1', name: '电视剧'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder card(int i) => find.byWidgetPredicate(
+        (w) => w is ImmersiveCard && w.title == '海报$i',
+      );
+      FocusNode focus(int i) => _focusUnder(tester, card(i));
+      Future<void> press(LogicalKeyboardKey key, int expected) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+        expect(
+          primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<ImmersiveCard>()
+              ?.title,
+          '海报$expected',
+          reason: '按 ${key.keyLabel} 后的当前海报',
+        );
+      }
+
+      final top = tester.getTopLeft(card(0)).dy;
+      expect(tester.getTopLeft(card(3)).dy, top);
+      expect(tester.getTopLeft(card(4)).dy, greaterThan(top));
+      focus(6).requestFocus();
+      await tester.pumpAndSettle();
+      // 旧版在「左、上、右」后会回到海报6，跳回屏幕下方的第二行。
+      await press(LogicalKeyboardKey.arrowLeft, 5);
+      expect(tester.getCenter(card(5)).dy, inInclusiveRange(0, 540));
+      await press(LogicalKeyboardKey.arrowUp, 1);
+      await press(LogicalKeyboardKey.arrowRight, 2);
+      expect(
+        find.descendant(
+          of: card(2),
+          matching: find.byIcon(Icons.play_arrow_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.getCenter(card(2)).dy, inInclusiveRange(0, 540));
+
+      // 长按到行尾不能跳行，松键时也不应再移动。
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(primaryFocus, same(focus(3)));
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(primaryFocus, same(focus(3)));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(primaryFocus, same(focus(3)));
+
+      await press(LogicalKeyboardKey.arrowDown, 7);
+      await press(LogicalKeyboardKey.arrowLeft, 6);
+      await press(LogicalKeyboardKey.arrowLeft, 5);
+      await press(LogicalKeyboardKey.arrowDown, 9);
+      // 末行只有两项，手机协助和实体键行为一致。
+      for (final (direction, expected) in [
+        (TvAssistDirection.right, 9),
+        (TvAssistDirection.left, 8),
+        (TvAssistDirection.left, 8),
+        (TvAssistDirection.right, 9),
+      ]) {
+        expect(
+          TvAssistNavigationIntent.direction(direction).dispatch(),
+          isTrue,
+        );
+        await tester.pumpAndSettle();
+        expect(primaryFocus, same(focus(expected)));
+      }
+      await press(LogicalKeyboardKey.arrowUp, 5);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    skip: !kMisaTv,
+  );
+
+  testWidgets('TV #115 宽屏网格可继续向右，只有首列按左返回侧栏', (tester) async {
+    await _surface(tester, const Size(1920, 1080));
+    final app = await _app();
+    app.history = [
+      for (var i = 0; i < 10; i++)
+        HistoryItem(key: 'h$i', name: '历史$i', updatedAt: 10 - i),
+    ];
+    await tester.pumpWidget(_wrap(app, const ImmersiveShell()));
+    await tester.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    for (var i = 0; i < 3; i++) {
+      await press(LogicalKeyboardKey.arrowDown);
+    }
+    await press(LogicalKeyboardKey.enter);
+    FocusNode focus(int i) => _focusUnder(
+      tester,
+      find.byWidgetPredicate((w) => w is ImmersiveCard && w.title == '历史$i'),
+    );
+    focus(3).requestFocus();
+    await tester.pumpAndSettle();
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(primaryFocus, same(focus(4)));
+    for (var i = 3; i >= 0; i--) {
+      await press(LogicalKeyboardKey.arrowLeft);
+      expect(primaryFocus, same(focus(i)));
+    }
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(primaryFocus?.debugLabel, 'immersive-tab-3');
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !kMisaTv);
 
   testWidgets('TV 侧栏上下不越界，向右进入内容，上下不跳回侧栏', (tester) async {
     await _surface(tester, const Size(1920, 1080));

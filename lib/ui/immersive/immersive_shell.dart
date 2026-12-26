@@ -325,6 +325,10 @@ class _ImmersiveShellState extends State<ImmersiveShell> {
         event.logicalKey != LogicalKeyboardKey.arrowLeft) {
       return KeyEventResult.ignored;
     }
+    if (kMisaTv &&
+        moveTvPosterColumn(node, event.logicalKey, onLeftEdge: _returnToRail)) {
+      return KeyEventResult.handled;
+    }
     final focus = FocusManager.instance.primaryFocus;
     if (focus == null ||
         focus.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
