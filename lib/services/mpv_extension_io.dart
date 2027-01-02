@@ -11,6 +11,7 @@ import '../core/logging/log_redact.dart';
 import '../core/net/github_proxy.dart';
 import '../core/platform/process_job.dart';
 import 'player/mpv_sessions.dart';
+import 'player/yaozhi_launch.dart';
 import 'relay/local_relay.dart';
 import 'update/update_service.dart';
 
@@ -22,7 +23,7 @@ class MpvExtension {
   static const _api =
       'https://api.github.com/repos/Yaozhil/mpv-Yaozhi/releases/latest';
 
-  String? _exePath;
+  YaozhiPlayer? _player;
   Map<String, String> _meta = const {};
   Map<String, dynamic>? _latest;
   DateTime? _latestAt;
@@ -116,47 +117,14 @@ class MpvExtension {
     return _meta;
   }
 
-  Future<String> get executablePath async {
-    if (_exePath != null && await File(_exePath!).exists()) return _exePath!;
-    _exePath = null;
-    if (Platform.isWindows) {
-      _exePath = await _findExecutable();
-    }
-    return _exePath ?? '';
-  }
+  Future<String> get executablePath async =>
+      (await _installedPlayer)?.executable ?? '';
 
-  Future<String?> _findExecutable() async => _findExecutableIn(await _root);
-
-  Future<String?> _findExecutableIn(String rootPath) async {
-    final root = Directory(rootPath);
-    if (!await root.exists()) return null;
-    final sep = Platform.pathSeparator;
-    // Yaozhi 新版整合包的主程序是 `core-builds/current/Yaoplayer.exe`，
-    // `portable_config/experimental/` 里那个 mpv.exe 只是实验内核，不能当播放器用。
-    for (final path in [
-      '${root.path}${sep}mpv.exe',
-      '${root.path}${sep}Yaoplayer.exe',
-      '${root.path}${sep}core-builds${sep}current${sep}Yaoplayer.exe',
-    ]) {
-      final file = File(path);
-      if (await file.exists()) return file.path;
-    }
-    try {
-      await for (final entity in root.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is! File) continue;
-        final name = entity.uri.pathSegments.last.toLowerCase();
-        if (name != 'mpv.exe' && name != 'yaoplayer.exe') continue;
-        final lower = entity.path.toLowerCase();
-        if (lower.contains('${sep}portable_config${sep}experimental$sep')) {
-          continue;
-        }
-        return entity.path;
-      }
-    } catch (_) {}
-    return null;
+  Future<YaozhiPlayer?> get _installedPlayer async {
+    if (!Platform.isWindows) return null;
+    final cached = _player;
+    if (cached != null && await File(cached.executable).exists()) return cached;
+    return _player = await YaozhiPlayer.find(Directory(await _root));
   }
 
   /// 下载并解压最新整合包。返回安装后的 mpv.exe 路径。
@@ -244,8 +212,7 @@ class MpvExtension {
         await _cleanupQuietly(staging);
         throw const MpvException('解压失败：未能取得 7zr 解压工具，请安装 7-Zip 后重试');
       }
-      final stagedExe = await _findExecutableIn(appDir.path);
-      if (stagedExe == null) {
+      if (await YaozhiPlayer.find(appDir) == null) {
         await _cleanupQuietly(staging);
         throw const MpvException('解压完成但未找到 mpv.exe');
       }
@@ -286,8 +253,8 @@ class MpvExtension {
       try {
         if (await backup.exists()) await backup.delete(recursive: true);
       } catch (_) {}
-      final exe = await _findExecutable();
-      if (exe == null) {
+      final player = await YaozhiPlayer.find(root);
+      if (player == null) {
         throw const MpvException('安装完成但未找到 mpv.exe');
       }
       await File('${root.path}${Platform.pathSeparator}meta.json')
@@ -302,9 +269,9 @@ class MpvExtension {
         'tag': (data['tag_name'] ?? '').toString(),
         'name': (data['name'] ?? '').toString(),
       };
-      _exePath = exe;
+      _player = player;
       onProgress?.call(MpvProgress(received, length, '已完成'));
-      return exe;
+      return player.executable;
     } finally {
       client.close();
     }
@@ -421,7 +388,7 @@ class MpvExtension {
       final dir = Directory('${root.path}$suffix');
       if (await dir.exists()) await dir.delete(recursive: true);
     }
-    _exePath = null;
+    _player = null;
     _meta = const {};
     _latest = null;
     _latestAt = null;
@@ -435,36 +402,30 @@ class MpvExtension {
     bool playlist = false,
     bool Function()? isCurrent,
   }) async {
-    final exe = await executablePath;
-    if (exe.isEmpty) {
+    final player = await _installedPlayer;
+    if (player == null) {
       throw const MpvException('MPV 扩展尚未安装');
     }
-    final args = <String>['--force-window=yes', '--title=MisaTV · Yaozhi MPV'];
-    if (startSeconds > 0) args.add('--start=$startSeconds');
-    if (headers.isNotEmpty) {
-      final fields = headers.entries
-          .map((e) => '${e.key}: ${e.value}')
-          .join(',');
-      args.add('--http-header-fields=$fields');
-    }
+    final exe = player.executable;
     // 日志仅用于诊断，不能用上一次播放留下的记录判断本次启动成功。
     final support = await getApplicationSupportDirectory();
     final logDir = Directory('${support.path}${Platform.pathSeparator}logs');
     final logFile = File('${logDir.path}${Platform.pathSeparator}mpv-last.log');
+    String? logPath;
     try {
       await logDir.create(recursive: true);
       if (await logFile.exists()) await logFile.delete();
-      args.add('--log-file=${logFile.path}');
+      logPath = logFile.path;
     } catch (_) {
       // 日志目录不可写时不影响播放
     }
-    // 只对程序自己生成的本地多集 M3U 使用显式列表参数。网络 HLS 是
-    // 普通媒体输入，不能用 --playlist 做本地列表解析。
-    if (playlist) {
-      args.add('--playlist=$url');
-    } else {
-      args.addAll(['--', url]);
-    }
+    final args = player.arguments(
+      url,
+      playlist: playlist,
+      startSeconds: startSeconds,
+      headers: headers,
+      logPath: logPath,
+    );
     AppLog.i(
       'mpv',
       '启动 exe=$exe url=${redactUrl(url)} urlLen=${url.length} '
